@@ -132,7 +132,9 @@ export default function ConfirmScreen() {
     void (async () => {
       let params = collectRouteParams(routeParams);
       if (!params.token_hash && !params.code && !params.access_token && !params.error) {
-        const url = (await Linking.getInitialURL()) ?? peekPendingConfirmUrl();
+        // The stash holds the link that just opened this screen; the launch URL
+        // can be an older, already-used link from earlier in this app launch.
+        const url = peekPendingConfirmUrl() ?? (await Linking.getInitialURL());
         if (url) params = { ...parseAuthParamsFromUrl(url), ...params };
       }
       await tryResolve(params);

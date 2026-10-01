@@ -14,7 +14,7 @@ import { AuthProvider, useAuth } from '@/lib/auth-context';
 import { parseAuthParamsFromUrl } from '@/lib/auth-redirects';
 import { setPendingRecoveryUrl } from '@/lib/recovery-link-store';
 import { setPendingConfirmUrl } from '@/lib/confirm-link-store';
-import { isAuthLinkAlreadyHandled } from '@/lib/auth-link-dedupe';
+import { credentialOf, isAuthLinkAlreadyHandled } from '@/lib/auth-link-dedupe';
 import { clearInAppAuthHubEntry, takeInAppAuthHubEntry } from '@/lib/auth-hub-entry';
 import { clearOnboardingProgress, loadOnboardingProgress } from '@/lib/onboarding-local-state';
 import { prefetchHomeData } from '@/lib/api-cache';
@@ -55,30 +55,33 @@ function RouteGuard() {
   const splashHidden = useRef(false);
   const initialLoadDone = useRef(false);
   const progressChecked = useRef(false);
-  const recoveryNavRef = useRef(false);
-  const confirmNavRef = useRef(false);
+  // Last credential each link handler navigated for. Per-credential, not a
+  // one-shot flag: a second signup or reset email in the same app launch
+  // carries a new credential and must still open its screen.
+  const recoveryNavRef = useRef<string | null>(null);
+  const confirmNavRef = useRef<string | null>(null);
 
   /** Reset-password / email-confirmation links must open the right (auth) screen; expo-router may not default there on cold start. */
   useEffect(() => {
     const maybeOpenRecovery = (url: string) => {
-      if (recoveryNavRef.current) return;
       // Recovery links land on the password-recovery path (or carry type=recovery).
       // The credential may be PKCE `code`, implicit tokens, or a `token_hash`.
       if (!url.includes('password-recovery') && !url.includes('type=recovery')) return;
       const p = parseAuthParamsFromUrl(url);
       const hasCredential = (p.access_token && p.refresh_token) || p.code || p.token_hash;
       if (hasCredential) {
+        const cred = credentialOf(url);
+        if (recoveryNavRef.current === cred) return;
         // Stash before navigating: on warm start this `url` event fires before the
         // recovery screen mounts, and Linking.getInitialURL() returns null there.
         setPendingRecoveryUrl(url);
-        recoveryNavRef.current = true;
+        recoveryNavRef.current = cred;
         // Note: the recovery screen marks this credential handled once it has
         // resolved it, so a stale relaunch of the same link is ignored.
         router.replace('/(auth)/password-recovery' as any);
       }
     };
     const maybeOpenConfirm = (url: string) => {
-      if (confirmNavRef.current) return;
       // Signup confirmation links land on auth-confirm (or carry a confirmation OTP type).
       const isConfirm =
         url.includes('auth-confirm') ||
@@ -87,12 +90,14 @@ function RouteGuard() {
       const p = parseAuthParamsFromUrl(url);
       const hasCredential = (p.access_token && p.refresh_token) || p.code || p.token_hash;
       if (hasCredential) {
+        const cred = credentialOf(url);
+        if (confirmNavRef.current === cred) return;
         setPendingConfirmUrl(url);
         // In-memory guard only: prevents this URL from being processed twice
         // within THIS app session (e.g. duplicate `url` events). Persisting the
         // dedupe to AsyncStorage happens in confirm.tsx, and only once
         // verification actually succeeds — see confirm.tsx for why.
-        confirmNavRef.current = true;
+        confirmNavRef.current = cred;
         router.replace('/(auth)/confirm' as any);
       }
     };
