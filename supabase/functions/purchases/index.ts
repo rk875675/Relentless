@@ -275,9 +275,12 @@ Deno.serve(async (req) => {
   // it, so an Apple result that carries no access must never overwrite one that
   // is still live (null expires_at = lifetime). Otherwise a promo user with an
   // old lapsed Apple subscription loses the access they legitimately hold the
-  // moment they tap Restore. A trial/active Apple result is an upgrade, not a
-  // downgrade, and still writes through — that promo → apple flip is the
-  // conversion signal.
+  // moment they tap Restore.
+  //
+  // A lifetime grant stays lifetime. Restore must not replace it with a
+  // still-active Apple subscription: that flip would end access when Apple
+  // expires, which is how a paying ambassador loses the grant they just
+  // redeemed. A dated promo grant can still convert when Apple reports access.
   const promoStillLive = existingEnt?.source === "promo" &&
     (existingEnt.status === "trial" || existingEnt.status === "active") &&
     (existingEnt.expires_at === null ||
@@ -287,9 +290,6 @@ Deno.serve(async (req) => {
     existingEnt.expires_at === null;
   const appleGrantsAccess = entitlementStatus === "trial" ||
     entitlementStatus === "active";
-  // Paid Apple (status active) is a real conversion and may overwrite promo.
-  // A leftover Apple trial must not evict a lifetime grant — that is not an upgrade.
-  const appleIsPaidActive = entitlementStatus === "active";
 
   if (
     existingEnt?.original_transaction_id !== originalTransactionId &&
@@ -307,14 +307,23 @@ Deno.serve(async (req) => {
     return successResponse(keptBody, requestId);
   }
 
-  if (
-    (promoStillLive && !appleGrantsAccess) ||
-    (lifetimePromo && !appleIsPaidActive)
-  ) {
+  if (lifetimePromo || (promoStillLive && !appleGrantsAccess)) {
     console.warn(
-      "[purchases/restore] Kept live promo entitlement; Apple result was not a paid upgrade",
+      "[purchases/restore] Kept live promo entitlement",
       { requestId, appleStatus: entitlementStatus, lifetimePromo },
     );
+    if (lifetimePromo) {
+      const { error: pendingDeleteErr } = await supabase
+        .from("pending_apple_notifications")
+        .delete()
+        .eq("original_transaction_id", originalTransactionId);
+      if (pendingDeleteErr) {
+        console.warn(
+          "[purchases/restore] Failed to drop pending notifications for lifetime promo",
+          pendingDeleteErr,
+        );
+      }
+    }
     const promoResponseBody = {
       entitlement_status: existingEnt!.status,
       product_id: null,
@@ -329,24 +338,44 @@ Deno.serve(async (req) => {
     return successResponse(promoResponseBody, requestId);
   }
 
-  const { error: upsertErr } = await supabase
-    .from("entitlements")
-    .upsert({
-      user_id: auth.userId,
-      status: entitlementStatus,
-      // Apple-verified write: flips ex-promo rows back to 'apple' so the
-      // promo → paying transition is visible to analytics.
-      source: "apple",
-      product_id: productId ?? null,
-      original_transaction_id: originalTransactionId,
-      starts_at: new Date().toISOString(),
-      expires_at: expiresAt ?? null,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: "user_id" });
+  // Locked write. A lifetime promo that landed after the read above stays
+  // lifetime. A dated promo can still convert to Apple.
+  const { data: appleWrite, error: updateErr } = await supabase.rpc(
+    "apply_apple_entitlement",
+    {
+      p_user_id: auth.userId,
+      p_status: entitlementStatus,
+      p_product_id: productId ?? null,
+      p_write_product_id: true,
+      p_original_transaction_id: originalTransactionId,
+      p_set_original_transaction_id: true,
+      p_expires_at: expiresAt ?? null,
+      p_reset_starts_at: true,
+      p_set_renewal: false,
+      p_auto_renew_status: null,
+      p_renewal_product_id: null,
+      p_renewal_offer_identifier: null,
+      p_renewal_offer_type: null,
+    },
+  );
 
-  if (upsertErr) {
-    console.error("[purchases/restore] Failed to update entitlements", upsertErr);
+  if (updateErr) {
+    console.error("[purchases/restore] Failed to update entitlements", updateErr);
     return errorResponse(500, "INTERNAL_ERROR", "Failed to update entitlement", requestId);
+  }
+
+  if (appleWrite === "kept_lifetime") {
+    console.warn("[purchases/restore] Kept lifetime promo that won the write race", { requestId });
+    await supabase
+      .from("pending_apple_notifications")
+      .delete()
+      .eq("original_transaction_id", originalTransactionId);
+    const promoResponseBody = {
+      entitlement_status: "active",
+      product_id: null,
+    };
+    await storeIdempotencyKey(supabase, idempotencyKey, auth.userId, 200, promoResponseBody);
+    return successResponse(promoResponseBody, requestId);
   }
 
   // Record audit event

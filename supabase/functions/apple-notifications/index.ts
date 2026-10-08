@@ -402,7 +402,10 @@ Deno.serve(async (req) => {
   // Superwall must receive EVERY notification regardless of what we do with it.
   // Collected async work (forward + analytics) is awaited together before
   // returning 200, so nothing is orphaned by runtime termination.
-  const pendingWork: Promise<unknown>[] = [forwardToSuperwall(rawBody)];
+  const pendingWork: PromiseLike<unknown>[] = [forwardToSuperwall(rawBody)];
+  // Apple retries only on non-2xx. A 200 after a failed entitlement write
+  // drops the notification forever (schema-cache misses do this).
+  let entitlementWriteFailed = false;
 
   // Both inner JWS blobs live inside the Apple-verified outer payload, so
   // decode-only (no second signature check) is sound here.
@@ -468,7 +471,7 @@ Deno.serve(async (req) => {
   // Look up the owning user via the indexed original_transaction_id column.
   const { data: entRow } = await supabase
     .from("entitlements")
-    .select("user_id, status, expires_at")
+    .select("user_id, status, source, expires_at")
     .eq("original_transaction_id", originalTransactionId)
     .order("updated_at", { ascending: false })
     .limit(1)
@@ -477,6 +480,51 @@ Deno.serve(async (req) => {
   const tokenUserId = entRow?.user_id
     ? null
     : await resolveUserByAppAccountToken(supabase, txInfo?.appAccountToken);
+
+  // A lifetime promo clears original_transaction_id, so a later renewal will
+  // miss the row and may still match appAccountToken. That match must not
+  // queue a pending notification that Restore could apply, and must not
+  // rewrite the person's entitlement.
+  let tokenLifetimeLocked = false;
+  if (tokenUserId) {
+    const { data: tokenEnt } = await supabase
+      .from("entitlements")
+      .select("status, source, expires_at")
+      .eq("user_id", tokenUserId)
+      .maybeSingle();
+    tokenLifetimeLocked = tokenEnt?.source === "promo" &&
+      tokenEnt.status === "active" &&
+      tokenEnt.expires_at === null;
+  }
+
+  if (tokenLifetimeLocked && tokenUserId) {
+    console.warn(
+      "[apple-notifications] Kept lifetime promo; ignored Apple notification",
+      originalTransactionId,
+      tokenUserId,
+    );
+    pendingWork.push(markNotificationProcessed(supabase, notificationUuid));
+    pendingWork.push(
+      emitSubscriptionStateSynced({
+        supabase,
+        distinctId: tokenUserId,
+        processPerson: false,
+        notificationType,
+        subtype,
+        environment: data?.environment ?? null,
+        previousStatus: "active",
+        newStatus: "active",
+        txInfo,
+        originalTransactionId,
+        productId: txInfo?.productId ?? renewalInfo?.productId ?? renewalInfo?.autoRenewProductId ?? null,
+        insertId: notificationUuid
+          ? `subscription_state_synced:${notificationUuid}`
+          : undefined,
+      }),
+    );
+    await Promise.allSettled(pendingWork);
+    return new Response("OK", { status: 200 });
+  }
 
   if (!entRow?.user_id) {
     console.warn(
@@ -539,52 +587,61 @@ Deno.serve(async (req) => {
   // expires_at (and lapsed users lose access without waiting for a restore).
   // -------------------------------------------------------------------------
 
-  if (txInfo && notificationType) {
+  const lifetimeLocked = entRow.source === "promo" &&
+    entRow.status === "active" &&
+    entRow.expires_at === null;
+  let keptLifetime = lifetimeLocked;
+
+  if (lifetimeLocked) {
+    console.warn("[apple-notifications] Kept lifetime promo; skipped entitlement sync", {
+      userId: entRow.user_id,
+      notificationType,
+    });
+    pendingWork.push(markNotificationProcessed(supabase, notificationUuid));
+  } else if (txInfo && notificationType) {
     const synced = computeSyncedEntitlement(notificationType, txInfo, renewalInfo);
     const productId =
       txInfo.productId ?? renewalInfo?.productId ?? renewalInfo?.autoRenewProductId ?? null;
 
-    const { error: updateErr } = await supabase
-      .from("entitlements")
-      .update({
-        status: synced.status,
-        expires_at: synced.expiresAt,
-        // This row was matched by original_transaction_id, so it is Apple-owned.
-        // Setting source explicitly flips ex-promo users to 'apple' once they
-        // subscribe — the signal Phase 2 conversion analytics keys off.
-        source: "apple",
-        // Never blank out a known product_id with a payload that omits it.
-        ...(productId ? { product_id: productId } : {}),
-        // Renewal state, used only by referral-offer eligibility (PRD 10.5.3):
-        // auto-renew must be ON, and we must not stack a second promotional
-        // offer. Written only when Apple actually sent renewalInfo — absent
-        // renewalInfo means "no information", not "no offer", so we leave the
-        // previous values alone rather than wrongly clearing them. When
-        // renewalInfo IS present, a missing offerIdentifier genuinely means no
-        // offer is attached to the next renewal, so null is correct.
-        ...(renewalInfo
-          ? {
-              auto_renew_status:
-                typeof renewalInfo.autoRenewStatus === "number"
-                  ? renewalInfo.autoRenewStatus
-                  : null,
-              renewal_product_id:
-                renewalInfo.autoRenewProductId ?? renewalInfo.productId ?? null,
-              renewal_offer_identifier: renewalInfo.offerIdentifier ?? null,
-              renewal_offer_type:
-                typeof renewalInfo.offerType === "number" ? renewalInfo.offerType : null,
-            }
-          : {}),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("user_id", entRow.user_id);
+    const { data: appleWrite, error: updateErr } = await supabase.rpc(
+      "apply_apple_entitlement",
+      {
+        p_user_id: entRow.user_id,
+        p_status: synced.status,
+        p_product_id: productId,
+        p_write_product_id: Boolean(productId),
+        p_original_transaction_id: null,
+        p_set_original_transaction_id: false,
+        p_expires_at: synced.expiresAt,
+        p_reset_starts_at: false,
+        p_set_renewal: Boolean(renewalInfo),
+        p_auto_renew_status: typeof renewalInfo?.autoRenewStatus === "number"
+          ? renewalInfo.autoRenewStatus
+          : null,
+        p_renewal_product_id: renewalInfo
+          ? (renewalInfo.autoRenewProductId ?? renewalInfo.productId ?? null)
+          : null,
+        p_renewal_offer_identifier: renewalInfo ? (renewalInfo.offerIdentifier ?? null) : null,
+        p_renewal_offer_type: renewalInfo && typeof renewalInfo.offerType === "number"
+          ? renewalInfo.offerType
+          : null,
+      },
+    );
 
     if (updateErr) {
+      entitlementWriteFailed = true;
       console.error("[apple-notifications] Failed to update entitlement", {
         userId: entRow.user_id,
         notificationType,
         error: updateErr,
       });
+    } else if (appleWrite === "kept_lifetime") {
+      console.warn("[apple-notifications] Kept lifetime promo that won the write race", {
+        userId: entRow.user_id,
+        notificationType,
+      });
+      keptLifetime = true;
+      pendingWork.push(markNotificationProcessed(supabase, notificationUuid));
     } else {
       console.log("[apple-notifications] Entitlement synced", {
         userId: entRow.user_id,
@@ -620,19 +677,20 @@ Deno.serve(async (req) => {
 
   // Forward every Apple notification type to PostHog (no allowlist). Person
   // entitlement_status is rewritten on every event so it cannot go stale.
-  const syncedForAnalytics = txInfo && notificationType
+  // A kept lifetime grant must not be rewritten to Apple's status.
+  const syncedForAnalytics = !keptLifetime && txInfo && notificationType
     ? computeSyncedEntitlement(notificationType, txInfo, renewalInfo)
     : null;
   pendingWork.push(
     emitSubscriptionStateSynced({
       supabase,
       distinctId: entRow.user_id,
-      processPerson: true,
+      processPerson: !keptLifetime,
       notificationType,
       subtype,
       environment: data?.environment ?? null,
       previousStatus: entRow.status,
-      newStatus: syncedForAnalytics?.status ?? entRow.status,
+      newStatus: keptLifetime ? "active" : (syncedForAnalytics?.status ?? entRow.status),
       txInfo,
       originalTransactionId,
       productId: txInfo?.productId ?? renewalInfo?.productId ?? renewalInfo?.autoRenewProductId ?? null,
@@ -783,5 +841,8 @@ Deno.serve(async (req) => {
   }
 
   await Promise.allSettled(pendingWork);
+  if (entitlementWriteFailed) {
+    return new Response("Entitlement update failed", { status: 500 });
+  }
   return new Response("OK", { status: 200 });
 });

@@ -1345,9 +1345,18 @@ async function handleReconcile(
   // Check if the entitlement is already linked to this OTID.
   const { data: entRow } = await supabase
     .from("entitlements")
-    .select("status, original_transaction_id, expires_at")
+    .select("status, source, original_transaction_id, expires_at")
     .eq("user_id", auth.userId)
     .maybeSingle();
+
+  if (
+    entRow?.source === "promo" &&
+    entRow.status === "active" &&
+    entRow.expires_at === null
+  ) {
+    console.warn("[referral/reconcile] Kept lifetime promo entitlement", { requestId });
+    return successResponse({ reconciled: false, reason: "lifetime_promo" }, requestId);
+  }
 
   if (entRow?.original_transaction_id === otid && (entRow.status === "active" || entRow.status === "trial")) {
     // Already linked. Reward only on a paid period — trial start is not a conversion.
@@ -1404,22 +1413,34 @@ async function handleReconcile(
     return successResponse({ reconciled: false, reason: "otid_in_use" }, requestId);
   }
 
-  // Upsert the entitlement with the correct OTID from the offer-code purchase.
-  const { error: upsertErr } = await supabase
-    .from("entitlements")
-    .upsert({
-      user_id: auth.userId,
-      status: entitlementStatus,
-      product_id: productId ?? appleState.productId ?? null,
-      original_transaction_id: otid,
-      expires_at: expiresAt,
-      source: "apple",
-      updated_at: new Date().toISOString(),
-    }, { onConflict: "user_id" });
+  // Locked write. A lifetime promo on this account stays lifetime.
+  const { data: appleWrite, error: upsertErr } = await supabase.rpc(
+    "apply_apple_entitlement",
+    {
+      p_user_id: auth.userId,
+      p_status: entitlementStatus,
+      p_product_id: productId ?? appleState.productId ?? null,
+      p_write_product_id: true,
+      p_original_transaction_id: otid,
+      p_set_original_transaction_id: true,
+      p_expires_at: expiresAt,
+      p_reset_starts_at: false,
+      p_set_renewal: false,
+      p_auto_renew_status: null,
+      p_renewal_product_id: null,
+      p_renewal_offer_identifier: null,
+      p_renewal_offer_type: null,
+    },
+  );
 
   if (upsertErr) {
     console.error("[referral/reconcile] Entitlement upsert failed", upsertErr, { requestId });
     return errorResponse(500, "INTERNAL_ERROR", "Failed to update entitlement", requestId);
+  }
+
+  if (appleWrite === "kept_lifetime") {
+    console.warn("[referral/reconcile] Kept lifetime promo entitlement", { requestId });
+    return successResponse({ reconciled: false, reason: "lifetime_promo" }, requestId);
   }
 
   // Record audit event.
