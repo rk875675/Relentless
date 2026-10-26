@@ -5,6 +5,7 @@ import * as Linking from 'expo-linking';
 import { useEffect, useRef, useState } from 'react';
 import { Animated, LogBox, View } from 'react-native';
 import { AnalyticsScreenTracker } from '@/components/AnalyticsScreenTracker';
+import { AppIntro } from '@/components/AppIntro';
 import { EntitlementAutoRestore } from '@/components/EntitlementAutoRestore';
 import { HeaderBackButton } from '@/components/HeaderBackButton';
 import { PostHogIdentitySync } from '@/components/PostHogIdentitySync';
@@ -18,6 +19,8 @@ import { credentialOf, isAuthLinkAlreadyHandled } from '@/lib/auth-link-dedupe';
 import { clearInAppAuthHubEntry, takeInAppAuthHubEntry } from '@/lib/auth-hub-entry';
 import { clearOnboardingProgress, loadOnboardingProgress } from '@/lib/onboarding-local-state';
 import { prefetchHomeData } from '@/lib/api-cache';
+import { markAppReady } from '@/lib/app-intro';
+import { initMetaOnce } from '@/lib/meta-events';
 
 export { ErrorBoundary } from '@/components/AppErrorBoundary';
 
@@ -118,7 +121,7 @@ function RouteGuard() {
     return () => sub.remove();
   }, [router]);
 
-  const redirectToPaywallOrWelcome = (fallbackToWelcome: boolean) => {
+  const redirectToPaywallOrWelcome = (fallbackToWelcome: boolean) =>
     loadOnboardingProgress().then((saved) => {
       if (saved?.reachedPaywall) {
         router.replace({
@@ -132,16 +135,19 @@ function RouteGuard() {
         router.replace('/(onboarding)/welcome');
       }
     });
-  };
 
+  /** The intro overlay hides the native splash; this only signals that the first route is settled. */
   const hideSplash = () => {
     if (splashHidden.current) return;
     splashHidden.current = true;
-    SplashScreen.hideAsync().catch(() => {});
+    markAppReady();
   };
 
   useEffect(() => {
-    const timer = setTimeout(hideSplash, SPLASH_SAFETY_MS);
+    const timer = setTimeout(() => {
+      SplashScreen.hideAsync().catch(() => {});
+      hideSplash();
+    }, SPLASH_SAFETY_MS);
     return () => clearTimeout(timer);
   }, []);
 
@@ -250,7 +256,11 @@ function RouteGuard() {
     } else if (!session && onWelcome && !progressChecked.current) {
       // Cold start may land on welcome — check if saved progress lets us skip to paywall.
       progressChecked.current = true;
-      redirectToPaywallOrWelcome(false);
+      // Settle the resume-to-paywall decision before the intro hands off onto welcome.
+      void redirectToPaywallOrWelcome(false)
+        .catch(() => {})
+        .finally(() => setTimeout(hideSplash, 50));
+      return;
     } else if (session && inAuth && !inPasswordRecovery) {
       if (onboardingComplete && hasPremiumAccess) {
         prefetchHomeData();
@@ -442,6 +452,10 @@ function RouteGuard() {
 }
 
 export default function RootLayout() {
+  useEffect(() => {
+    initMetaOnce();
+  }, []);
+
   return (
     <ThemeProvider value={DarkTheme}>
       <PostHogRoot>
@@ -449,8 +463,11 @@ export default function RootLayout() {
           <PostHogIdentitySync />
           <EntitlementAutoRestore />
           <SuperwallRoot>
-            <AnalyticsScreenTracker />
-            <RouteGuard />
+            <View style={{ flex: 1, backgroundColor: '#1A1A1B' }}>
+              <AnalyticsScreenTracker />
+              <RouteGuard />
+              <AppIntro />
+            </View>
           </SuperwallRoot>
         </AuthProvider>
       </PostHogRoot>

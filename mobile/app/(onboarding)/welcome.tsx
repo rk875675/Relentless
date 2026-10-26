@@ -1,7 +1,9 @@
-import { useRef, useEffect, useState } from 'react';
-import { Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useCallback, useRef, useEffect, useState } from 'react';
+import { Animated, Easing, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { LOCKUP_GAP, LOCKUP_MARK_SIZE, RelentlessMark, Wordmark } from '@/components/brand/RelentlessMark';
+import { consumeIntroHandoff, IntroTarget, setIntroTargetMeasurer, useIntroDone } from '@/lib/app-intro';
 import { markInAppAuthHubEntry } from '@/lib/auth-hub-entry';
 import { useAuth } from '@/lib/auth-context';
 import { clearOnboardingProgress, loadOnboardingScreen } from '@/lib/onboarding-local-state';
@@ -28,6 +30,26 @@ export default function WelcomeScreen() {
   const fadeTitle = useRef(new Animated.Value(0)).current;
   const fadeTagline = useRef(new Animated.Value(0)).current;
   const fadeCta = useRef(new Animated.Value(0)).current;
+  const [ctaLive, setCtaLive] = useState(false);
+  const lockupRef = useRef<View>(null);
+  const introDone = useIntroDone();
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!showUI) return;
+      setIntroTargetMeasurer(
+        () =>
+          new Promise<IntroTarget | null>((resolve) => {
+            const node = lockupRef.current;
+            if (!node) return resolve(null);
+            node.measureInWindow((x, y, width, height) =>
+              resolve(width > 0 ? { x, y, width, height } : null),
+            );
+          }),
+      );
+      return () => setIntroTargetMeasurer(null);
+    }, [showUI]),
+  );
 
   useEffect(() => {
     if (session) {
@@ -47,12 +69,17 @@ export default function WelcomeScreen() {
   }, [router, session]);
 
   useEffect(() => {
-    if (!showUI) return;
-    const seq = Animated.stagger(250, [
-      Animated.timing(fadeTitle, { toValue: 1, duration: 500, useNativeDriver: true }),
-      Animated.timing(fadeTagline, { toValue: 1, duration: 400, useNativeDriver: true }),
-      Animated.timing(fadeCta, { toValue: 1, duration: 400, useNativeDriver: true }),
-    ]);
+    if (!showUI || !introDone) return;
+    const ease = Easing.out(Easing.cubic);
+    const reveal = (v: Animated.Value, duration: number) =>
+      Animated.timing(v, { toValue: 1, duration, easing: ease, useNativeDriver: true });
+    setCtaLive(true);
+    // The intro's iris opens onto this screen already composed, so nothing staggers in.
+    if (consumeIntroHandoff()) {
+      [fadeTitle, fadeTagline, fadeCta].forEach((v) => v.setValue(1));
+      return;
+    }
+    const seq = Animated.stagger(200, [reveal(fadeTitle, 500), reveal(fadeTagline, 500), reveal(fadeCta, 500)]);
     seq.start();
     return () => {
       seq.stop();
@@ -60,7 +87,12 @@ export default function WelcomeScreen() {
       fadeTagline.stopAnimation();
       fadeCta.stopAnimation();
     };
-  }, [showUI, fadeCta, fadeTagline, fadeTitle]);
+  }, [showUI, introDone, fadeCta, fadeTagline, fadeTitle]);
+
+  const rise = (v: Animated.Value, by: number) => ({
+    opacity: v,
+    transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [by, 0] }) }],
+  });
 
   if (!showUI) {
     return <View style={{ flex: 1, backgroundColor: colors.background }} />;
@@ -69,19 +101,23 @@ export default function WelcomeScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.inner}>
-        <View style={styles.center}>
-          <View style={styles.glow} />
-          <Animated.Text style={[styles.brand, { opacity: fadeTitle }]}>
-            RELENTLESS
-          </Animated.Text>
-          <Animated.Text style={[styles.tagline, { opacity: fadeTagline }]}>
-            Build a mind so tough it scares people.
-          </Animated.Text>
+        <View style={styles.hero}>
+          <Animated.View ref={lockupRef} collapsable={false} style={[styles.lockup, { opacity: fadeTitle }]}>
+            <RelentlessMark size={LOCKUP_MARK_SIZE} />
+            <View style={{ height: LOCKUP_GAP }} />
+            <Wordmark />
+          </Animated.View>
         </View>
 
-        <Animated.View style={[styles.bottom, { opacity: fadeCta }]}>
+        <View style={styles.bottom}>
+          <Animated.Text style={[styles.headline, rise(fadeTagline, 12)]}>
+            Build a mind so tough it <Text style={styles.headlineMuted}>scares people.</Text>
+          </Animated.Text>
+
+          <Animated.View style={rise(fadeCta, 18)} pointerEvents={ctaLive ? 'auto' : 'none'}>
           <TouchableOpacity
             style={styles.button}
+            activeOpacity={0.85}
             onPress={() => {
               if (!savedScreen) {
                 trackOnboardingStarted({ step_key: 'welcome', step_index: 0 });
@@ -109,9 +145,12 @@ export default function WelcomeScreen() {
               router.push({ pathname: '/(auth)' as any, params: { from: 'signin' } });
             }}
           >
-            <Text style={styles.signInText}>Already have an account? Sign In</Text>
+            <Text style={styles.signInText}>
+              Already have an account? <Text style={styles.signInStrong}>Sign In</Text>
+            </Text>
           </TouchableOpacity>
-        </Animated.View>
+          </Animated.View>
+        </View>
       </View>
     </SafeAreaView>
   );
@@ -119,38 +158,28 @@ export default function WelcomeScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  inner: { flex: 1, justifyContent: 'space-between', paddingHorizontal: spacing.xl },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  glow: {
-    position: 'absolute',
-    width: 200,
-    height: 200,
-    borderRadius: 100,
-    backgroundColor: 'rgba(139, 92, 246, 0.06)',
-  },
-  brand: {
-    fontSize: 38,
-    fontWeight: '900',
+  inner: { flex: 1, paddingHorizontal: spacing.lg },
+  hero: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  lockup: { alignItems: 'center' },
+  bottom: { paddingBottom: spacing.md },
+  headline: {
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '700',
+    letterSpacing: -0.4,
     color: colors.white,
-    letterSpacing: 6,
-    textAlign: 'center',
+    marginBottom: spacing.xl,
   },
-  tagline: {
-    fontSize: 16,
-    color: colors.textSecondary,
-    textAlign: 'center',
-    marginTop: spacing.md,
-    lineHeight: 24,
-    letterSpacing: 0.3,
-  },
-  bottom: { paddingBottom: spacing.xl },
+  headlineMuted: { color: colors.textSecondary },
   button: {
+    height: 56,
+    borderRadius: 16,
     backgroundColor: colors.accent,
-    borderRadius: 12,
-    paddingVertical: 16,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  buttonText: { color: colors.white, fontSize: 16, fontWeight: '700' },
-  signInLink: { marginTop: 20, alignItems: 'center' },
-  signInText: { color: colors.textSecondary, fontSize: 14 },
+  buttonText: { color: colors.white, fontSize: 17, fontWeight: '600', letterSpacing: 0.2 },
+  signInLink: { marginTop: 14, paddingVertical: 10, alignItems: 'center' },
+  signInText: { color: colors.textSecondary, fontSize: 15 },
+  signInStrong: { color: colors.white, fontWeight: '600' },
 });
