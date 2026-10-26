@@ -18,6 +18,7 @@ import * as Haptics from 'expo-haptics';
 import { apiFetch } from '@/lib/api';
 import { bustCache, getCached, setCached } from '@/lib/api-cache';
 import { coachAvatarSource } from '@/lib/coach-photo';
+import { openCoachProfile, type PackCoach } from '@/lib/open-coach-profile';
 import { approxLessonMinutes } from '@/lib/approx-lesson-minutes';
 import { HOME_PROGRAM_ANCHOR_HEADERS } from '@/lib/device-calendar';
 import { trackPackCtaClicked } from '@/lib/core-analytics';
@@ -40,6 +41,8 @@ type LessonPackSummary = {
   coach_name: string;
   coach_sport?: string | null;
   coach_avatar_url?: string | null;
+  /** Full profile payload. Absent on responses cached before this field existed. */
+  coach?: PackCoach | null;
   cover_image?: string | null;
   day1_lesson_id?: string | null;
   started?: boolean;
@@ -489,7 +492,18 @@ export default function PackDetailScreen() {
 
   const ListHeader = detail ? (
     <View style={styles.headerBlock}>
-      <View style={[styles.heroWrap, { width: heroWidth, height: heroHeight }]}>
+      <TouchableOpacity
+        style={[styles.heroWrap, { width: heroWidth, height: heroHeight }]}
+        activeOpacity={detail.coach?.name ? 0.85 : 1}
+        disabled={!detail.coach?.name}
+        accessibilityRole={detail.coach?.name ? 'button' : 'image'}
+        accessibilityLabel={
+          detail.coach?.name
+            ? `View ${detail.coach_name}'s profile`
+            : detail.coach_name
+        }
+        onPress={() => openCoachProfile(router, detail.coach)}
+      >
         {packImageSource(detail) ? (
           <Image
             source={packImageSource(detail)!}
@@ -502,7 +516,7 @@ export default function PackDetailScreen() {
           </View>
         )}
         <Text style={styles.heroCoach}>{coachLine(detail)}</Text>
-      </View>
+      </TouchableOpacity>
 
       <View style={styles.metaSection}>
         <Text style={styles.packTitle}>{detail.title}</Text>

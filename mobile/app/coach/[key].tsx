@@ -79,6 +79,54 @@ function isActivelyRedoing(pack: LessonPack): boolean {
   );
 }
 
+/** Collapsed long bio: full first sentence, then a mid-cut of the next. Works for any coach copy. */
+function longBioTeaser(raw: string): { lead: string; truncated: boolean } {
+  const flat = raw.replace(/\s+/g, ' ').trim();
+  if (!flat) return { lead: '', truncated: false };
+  if (flat.length <= 220) return { lead: flat, truncated: false };
+
+  const boundary = flat.search(/[.!?](?=\s)/);
+  const firstSentence = boundary === -1 ? flat : flat.slice(0, boundary + 1);
+  const after = boundary === -1 ? '' : flat.slice(boundary + 1).trim();
+
+  if (!after) {
+    if (firstSentence.length <= 180) return { lead: firstSentence, truncated: false };
+    return { lead: cutAtWord(firstSentence, 160), truncated: true };
+  }
+
+  const nextEnd = after.search(/[.!?](?=\s|$)/);
+  const nextSentence = (nextEnd === -1 ? after : after.slice(0, nextEnd)).trim();
+  const moreAfter = nextEnd === -1 ? '' : after.slice(nextEnd + 1).trim();
+  const words = nextSentence.split(/\s+/).filter(Boolean);
+
+  if (words.length <= 3 && !moreAfter) {
+    return { lead: `${firstSentence} ${after}`, truncated: false };
+  }
+
+  const take = Math.min(6, Math.max(3, Math.ceil(words.length * 0.45)));
+  const snippetWords =
+    take >= words.length && moreAfter ? words.slice(0, Math.max(3, words.length - 1)) : words.slice(0, take);
+  const cutting = snippetWords.length < words.length || moreAfter.length > 0;
+  if (!cutting) return { lead: `${firstSentence} ${after}`, truncated: false };
+
+  const dangling = new Set(['a', 'an', 'the', 'and', 'or', 'but', 'with', 'of', 'to', 'in', 'on', 'for', 'at', 'from']);
+  while (
+    snippetWords.length > 3 &&
+    dangling.has(snippetWords[snippetWords.length - 1].toLowerCase().replace(/[^a-z]/g, ''))
+  ) {
+    snippetWords.pop();
+  }
+  const snippet = snippetWords.join(' ').replace(/[\s,;:–—-]+$/u, '');
+  return { lead: `${firstSentence} ${snippet}`, truncated: true };
+}
+
+function cutAtWord(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text.trim();
+  const slice = text.slice(0, maxChars);
+  const space = slice.lastIndexOf(' ');
+  return (space > 16 ? slice.slice(0, space) : slice).replace(/[\s,;:–—-]+$/u, '');
+}
+
 function packImageSource(pack: LessonPack): { uri: string } | ReturnType<typeof coachAvatarSource> {
   if (pack.cover_image && /^https?:\/\//i.test(pack.cover_image)) {
     return { uri: pack.cover_image };
@@ -267,8 +315,8 @@ export default function CoachProfileScreen() {
   };
 
   const avatarSource = coach ? coachAvatarSource(coach.avatar_url, coach.name) : null;
-  const hasLongBio =
-    typeof coach?.long_bio === 'string' && coach.long_bio.trim().length > 0;
+  const longBio = typeof coach?.long_bio === 'string' ? coach.long_bio.trim() : '';
+  const teaser = longBio ? longBioTeaser(longBio) : null;
 
   return (
     <>
@@ -366,24 +414,37 @@ export default function CoachProfileScreen() {
               </View>
             ) : null}
 
-            {/* ── Long bio (expandable) ── */}
-            {hasLongBio ? (
+            {/* ── Long bio: first sentence visible; tap the cut to open the rest ── */}
+            {teaser ? (
               <View style={styles.section}>
                 <TouchableOpacity
                   style={styles.longBioToggle}
-                  activeOpacity={0.7}
+                  activeOpacity={teaser.truncated ? 0.7 : 1}
+                  disabled={!teaser.truncated}
                   onPress={() => setLongBioExpanded((prev) => !prev)}
                 >
-                  <Text style={styles.sectionHeader}>Full Bio</Text>
-                  <Ionicons
-                    name={longBioExpanded ? 'chevron-up' : 'chevron-down'}
-                    size={18}
-                    color={colors.textSecondary}
-                  />
+                  <Text style={[styles.sectionHeader, styles.longBioHeader]}>Full Bio</Text>
+                  {teaser.truncated ? (
+                    <Ionicons
+                      name={longBioExpanded ? 'chevron-up' : 'chevron-down'}
+                      size={18}
+                      color={colors.textSecondary}
+                    />
+                  ) : null}
                 </TouchableOpacity>
-                {longBioExpanded ? (
-                  <Text style={[styles.bioText, styles.longBioText]}>{coach.long_bio}</Text>
-                ) : null}
+                {longBioExpanded || !teaser.truncated ? (
+                  <Text style={styles.bioText}>{coach.long_bio}</Text>
+                ) : (
+                  <TouchableOpacity
+                    activeOpacity={0.7}
+                    onPress={() => setLongBioExpanded(true)}
+                  >
+                    <Text style={styles.bioText}>
+                      {teaser.lead}
+                      <Text style={styles.bioEllipsis}> …</Text>
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
             ) : null}
           </>
@@ -528,13 +589,18 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     lineHeight: 23,
   },
-  longBioText: {
-    marginTop: spacing.sm,
+  longBioHeader: {
+    marginBottom: 0,
   },
   longBioToggle: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+  },
+  bioEllipsis: {
+    color: colors.accentLight,
+    fontWeight: '700',
   },
 
   // ── Intro video

@@ -22,14 +22,18 @@ import { markDeltaSeen, isDeltaSeen } from '@/lib/seen-deltas';
 import { useAuth } from '@/lib/auth-context';
 import { colors, spacing, TAB_BAR_CLEARANCE } from '@/lib/theme';
 import { coachAvatarSource } from '@/lib/coach-photo';
+import { openCoachProfile, type PackCoach } from '@/lib/open-coach-profile';
 import { trackPackOpened } from '@/lib/core-analytics';
 import { LessonPackListSkeleton } from '@/components/Skeleton';
+import StreakSheet from '@/components/StreakSheet';
+import { streakFreezeIsAvailable } from '@/lib/streak-freeze';
 
 type Progress = {
   mindfulness_score: number;
   acceptance_score: number;
   commitment_score: number;
   deltas?: MacDeltas | null;
+  total_completions?: number;
 };
 
 /** Row from GET /programs?include_active=1 — the user's lesson packs with progress. */
@@ -39,6 +43,8 @@ type LessonPack = {
   coach_name: string;
   coach_sport?: string | null;
   coach_avatar_url?: string | null;
+  /** Full profile payload. Absent on responses cached before this field existed. */
+  coach?: PackCoach | null;
   cover_image?: string | null;
   day1_lesson_id?: string | null;
   started?: boolean;
@@ -51,6 +57,12 @@ type LessonPack = {
 type LessonPacksResponse = { items: LessonPack[] };
 
 const PACKS_CACHE_KEY = '/programs?include_active=1';
+/**
+ * Show the last pack list instantly for this long while a fresh fetch runs.
+ * The server keeps reused image URLs valid for 30+ minutes, so this stays
+ * well inside their life.
+ */
+const PACKS_STALE_OK_MS = 15 * 60_000;
 
 /** Active first, then in-progress (started, not completed), then completed, then never-started. */
 function sortPacks(items: LessonPack[]): LessonPack[] {
@@ -109,55 +121,77 @@ type PackCardProps = {
 };
 
 function PackCard({ pack, onPress }: PackCardProps) {
+  const router = useRouter();
   const image = packImageSource(pack);
   const fraction = packProgressFraction(pack);
+  const canOpenCoach = Boolean(pack.coach?.name);
 
   return (
-    <TouchableOpacity
-      style={[styles.packCard, pack.is_active && styles.packCardActive]}
-      activeOpacity={0.85}
-      onPress={onPress}
-    >
-      <View style={styles.packImageWrap}>
-        {image ? (
-          <Image source={image} style={styles.packImage} resizeMode="cover" />
-        ) : (
-          <View style={styles.packImagePlaceholder}>
-            <Ionicons name="person" size={24} color={colors.textSecondary} />
+    <View style={[styles.packCard, pack.is_active && styles.packCardActive]}>
+      <TouchableOpacity
+        activeOpacity={0.75}
+        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+        accessibilityRole="button"
+        accessibilityLabel={
+          canOpenCoach ? `View ${pack.coach_name}'s profile` : pack.title
+        }
+        onPress={() => {
+          if (canOpenCoach) {
+            openCoachProfile(router, pack.coach);
+            return;
+          }
+          onPress();
+        }}
+      >
+        <View style={styles.packImageWrap}>
+          {image ? (
+            <Image source={image} style={styles.packImage} resizeMode="cover" />
+          ) : (
+            <View style={styles.packImagePlaceholder}>
+              <Ionicons name="person" size={24} color={colors.textSecondary} />
+            </View>
+          )}
+        </View>
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={styles.packMain}
+        activeOpacity={0.85}
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={pack.title}
+      >
+        <View style={styles.packBody}>
+          <View style={styles.packCoachRow}>
+            <Text style={styles.packCoachLine} numberOfLines={1}>
+              {pack.coach_name}
+            </Text>
+            {pack.completed && !isActivelyRedoing(pack) ? (
+              <View style={styles.completedBadge}>
+                <Ionicons name="checkmark-circle" size={11} color={colors.accentLight} />
+                <Text style={styles.completedBadgeText}>COMPLETED</Text>
+              </View>
+            ) : pack.is_active ? (
+              <View style={styles.activeBadge}>
+                <Text style={styles.activeBadgeText}>ACTIVE</Text>
+              </View>
+            ) : null}
           </View>
-        )}
-      </View>
-
-      <View style={styles.packBody}>
-        <View style={styles.packCoachRow}>
-          <Text style={styles.packCoachLine} numberOfLines={1}>
-            {pack.coach_name}
-          </Text>
-          {pack.completed && !isActivelyRedoing(pack) ? (
-            <View style={styles.completedBadge}>
-              <Ionicons name="checkmark-circle" size={11} color={colors.accentLight} />
-              <Text style={styles.completedBadgeText}>COMPLETED</Text>
-            </View>
-          ) : pack.is_active ? (
-            <View style={styles.activeBadge}>
-              <Text style={styles.activeBadgeText}>ACTIVE</Text>
-            </View>
+          {pack.coach_sport ? (
+            <Text style={styles.packSportLine} numberOfLines={1}>
+              {pack.coach_sport}
+            </Text>
           ) : null}
+          <Text style={styles.packTitle} numberOfLines={1}>{pack.title}</Text>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${fraction * 100}%` }]} />
+          </View>
+          <Text style={styles.packProgressLabel}>{packProgressLabel(pack)}</Text>
         </View>
-        {pack.coach_sport ? (
-          <Text style={styles.packSportLine} numberOfLines={1}>
-            {pack.coach_sport}
-          </Text>
-        ) : null}
-        <Text style={styles.packTitle} numberOfLines={1}>{pack.title}</Text>
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${fraction * 100}%` }]} />
-        </View>
-        <Text style={styles.packProgressLabel}>{packProgressLabel(pack)}</Text>
-      </View>
 
-      <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-    </TouchableOpacity>
+        <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+      </TouchableOpacity>
+    </View>
   );
 }
 
@@ -176,6 +210,10 @@ type Streak = {
   current_streak: number;
   longest_streak: number;
   last_activity_date: string | null;
+  freebie_used?: boolean;
+  streak_freeze_available?: boolean;
+  streak_freeze_resets_on?: string | null;
+  recent_active_dates?: string[];
 };
 
 const MAC_CATEGORIES = [
@@ -210,13 +248,14 @@ export default function LibraryScreen() {
   /** null = not yet loaded this session (skeleton). */
   const [packs, setPacks] = useState<LessonPack[] | null>(null);
   const [packsError, setPacksError] = useState('');
+  const [streakSheetVisible, setStreakSheetVisible] = useState(false);
 
   const fetchPacks = useCallback(async (isPull = false) => {
     setPacksError('');
     if (isPull) {
       bustCache(PACKS_CACHE_KEY);
     } else {
-      const cached = getCached<LessonPacksResponse>(PACKS_CACHE_KEY);
+      const cached = getCached<LessonPacksResponse>(PACKS_CACHE_KEY, PACKS_STALE_OK_MS);
       if (cached) setPacks(sortPacks(cached.items ?? []));
     }
     const { data, error: err } = await apiFetch<LessonPacksResponse>(PACKS_CACHE_KEY);
@@ -318,11 +357,30 @@ export default function LibraryScreen() {
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.brand}>RELENTLESS</Text>
-        <View style={styles.streakPill}>
+        <TouchableOpacity
+          style={styles.streakPill}
+          activeOpacity={0.8}
+          onPress={() => {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            setStreakSheetVisible(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="View your streak"
+        >
           <Text style={styles.streakNum}>{streak?.current_streak ?? 0}</Text>
           <Ionicons name="flame" size={16} color="#f59e0b" />
-        </View>
+        </TouchableOpacity>
       </View>
+      <StreakSheet
+        visible={streakSheetVisible}
+        onClose={() => setStreakSheetVisible(false)}
+        currentStreak={streak?.current_streak ?? 0}
+        longestStreak={streak?.longest_streak ?? 0}
+        totalLessons={typeof progress?.total_completions === 'number' ? progress.total_completions : null}
+        recentActiveDates={streak?.recent_active_dates ?? []}
+        freezeAvailable={streakFreezeIsAvailable(streak)}
+        freezeResetsOn={streak?.streak_freeze_resets_on ?? null}
+      />
 
       {/* MAC Progress Rings */}
       <View style={styles.ringsRow}>
@@ -477,6 +535,12 @@ const styles = StyleSheet.create({
   },
   packCardActive: {
     borderColor: 'rgba(167, 139, 250, 0.5)',
+  },
+  packMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
   },
   packImageWrap: {
     width: 56,
