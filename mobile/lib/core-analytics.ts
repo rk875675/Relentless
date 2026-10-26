@@ -204,7 +204,7 @@ export function trackReflectionSaved(properties?: CoreProps): void {
 
 /** Push notifications (server-driven workout reminders) */
 export function trackPushRemindersEnabled(
-  properties: CoreProps & { source: 'profile_toggle' | 'home_prompt' },
+  properties: CoreProps & { source: 'profile_toggle' | 'home_prompt' | 'streak_screen' },
 ): void {
   captureCoreEvent('push_reminders_enabled', properties);
 }
@@ -218,7 +218,7 @@ export function trackPushRemindersDisabled(
 }
 
 export function trackPushPermissionDenied(
-  properties: CoreProps & { source: 'profile_toggle' | 'home_prompt' },
+  properties: CoreProps & { source: 'profile_toggle' | 'home_prompt' | 'streak_screen' },
 ): void {
   captureCoreEvent('push_permission_denied', properties);
 }
@@ -247,4 +247,40 @@ export function trackAppStoreReviewPromptSkipped(
 
 export function trackAppStoreReviewManualTapped(properties?: CoreProps): void {
   captureCoreEvent('app_store_review_manual_tapped', properties);
+}
+
+/** Home goal-date prompt (setup every 3 weeks when unset; debrief after the date passes) */
+export function trackGoalPromptShown(properties: CoreProps & { mode: 'setup' | 'debrief' | 'edit' }): void {
+  captureCoreEvent('goal_prompt_shown', properties);
+}
+
+export function trackGoalPromptDismissed(
+  properties: CoreProps & { mode: 'setup' | 'debrief' | 'edit'; step: string },
+): void {
+  captureCoreEvent('goal_prompt_dismissed', properties);
+}
+
+export function trackGoalDateSet(
+  properties: CoreProps & {
+    source: 'home_prompt' | 'home_debrief' | 'home_edit';
+    goal_kind: string;
+    days_out: number;
+    has_title: boolean;
+    has_target: boolean;
+    sport_count: number;
+  },
+): void {
+  captureCoreEvent('goal_date_set', properties);
+}
+
+export function trackGoalDebriefSubmitted(
+  properties: CoreProps & {
+    goal_kind: string;
+    result: string | null;
+    result_score: number | null;
+    hit_target: string | null;
+    reflection_length: number;
+  },
+): void {
+  captureCoreEvent('goal_debrief_submitted', properties);
 }
