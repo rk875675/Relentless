@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { analytics } from '@/lib/analytics';
 import { syncSubscriptionWithBackend } from '@/lib/purchases-sync';
 
 export type RestoreResult =
@@ -90,13 +91,47 @@ export async function restorePurchasesViaStoreKit(): Promise<RestoreResult> {
 
     const sync = await syncSubscriptionWithBackend(latest.originalTransactionIdentifierIOS, signedTx || undefined);
     if (!sync.ok) {
-      return { ok: false, reason: 'sync_failed', error: sync.error ?? 'Unknown sync error' };
+      const error = sync.error ?? 'Unknown sync error';
+      analytics.capture('restore_failed', {
+        reason: 'sync_failed',
+        error: error.slice(0, 180),
+      });
+      return { ok: false, reason: 'sync_failed', error };
     }
 
     return { ok: true, productId: latest.productId ?? null, entitlementStatus: 'active' };
   } catch (e) {
-    return { ok: false, reason: 'sync_failed', error: e instanceof Error ? e.message : String(e) };
+    const error = e instanceof Error ? e.message : String(e);
+    analytics.capture('restore_failed', {
+      reason: 'sync_failed',
+      error: error.slice(0, 180),
+    });
+    return { ok: false, reason: 'sync_failed', error };
   }
+}
+
+/** Copy for a failed Restore. A server save failure is not a connection problem. */
+export function restoreFailureMessage(
+  res: Extract<RestoreResult, { ok: false }>,
+  noPurchaseMessage = 'No active subscription was found on this Apple ID.',
+): string {
+  if (res.reason === 'no_purchases' || res.reason === 'no_original_tx_id') {
+    return noPurchaseMessage;
+  }
+  if (res.reason === 'unsupported_platform') {
+    return 'Restore is only available on iOS.';
+  }
+  if (res.reason === 'sdk_unavailable') {
+    return 'Restore is unavailable in this build. Please try again from a release build.';
+  }
+  const err = res.error ?? '';
+  if (err.includes('Could not connect') || err.includes('NETWORK_ERROR')) {
+    return 'Could not verify your purchase. Please check your connection and try again.';
+  }
+  if (err.includes('Subscription not yet active')) {
+    return noPurchaseMessage;
+  }
+  return 'We found your App Store subscription, but could not activate it on this account. Please try again. If this keeps happening, contact support.';
 }
 
 export type FetchJwsResult = {

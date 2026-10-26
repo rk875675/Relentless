@@ -21,6 +21,7 @@ import { analytics } from '@/lib/analytics';
 import {
   redeemPromoCode,
   validatePromoCode,
+  type PromoCodeType,
   type ValidatedPromoCode,
 } from '@/lib/promo-codes';
 import { savePendingPromoCode } from '@/lib/promo-code-state';
@@ -136,8 +137,9 @@ type PromoCodeSheetProps = {
   /**
    * Signed-in path: the code was redeemed; refresh state + route. 'apple' means
    * an App Store Connect offer code, which only a device restore can link.
+   * promoType is set for a promo.relentless redemption.
    */
-  onRedeemed: (kind?: 'apple') => void;
+  onRedeemed: (kind?: 'apple', promoType?: PromoCodeType) => void;
   /** Pre-auth path: the code was validated and stashed; continue to signup. */
   onValidatedPreAuth: (validated: ValidatedPromoCode) => void;
   /**
@@ -157,6 +159,11 @@ type PromoCodeSheetProps = {
    * Connect offer code entered pre-auth. Sends the sheet straight to redeem.
    */
   resumeAppleCode?: string | null;
+  /**
+   * Profile entry. Only a promo.relentless code can succeed. Unknown strings
+   * stay invalid and are not handed to Apple or the referral offer flow.
+   */
+  creatorOnly?: boolean;
 };
 
 export function PromoCodeSheet({
@@ -167,6 +174,7 @@ export function PromoCodeSheet({
   onReferralPreAuth,
   resumeReferral,
   resumeAppleCode,
+  creatorOnly = false,
 }: PromoCodeSheetProps) {
   const { session } = useAuth();
   const [code, setCode] = useState('');
@@ -325,12 +333,12 @@ export function PromoCodeSheet({
       // offered to the referral system, and the two are told apart by which
       // table owns the code rather than by inspecting the string — creator
       // codes have no reserved format, so no prefix or length test would be
-      // safe.
-      if (validated.reason === 'invalid') {
+      // safe. The profile entry never offers that second path.
+      if (validated.reason === 'invalid' && !creatorOnly) {
         await routeUnownedCode(trimmed);
         return;
       }
-      setError(COPY.network);
+      setError(validated.reason === 'invalid' ? COPY.invalid : COPY.network);
       setBusy(false);
       return;
     }
@@ -360,7 +368,7 @@ export function PromoCodeSheet({
         return;
       }
       reset();
-      onRedeemed();
+      onRedeemed(undefined, validated.data.type);
       return;
     }
 

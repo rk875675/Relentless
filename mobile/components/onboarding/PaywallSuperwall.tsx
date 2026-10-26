@@ -28,7 +28,7 @@ import {
 } from '@/lib/superwall-config';
 import { SubscriptionLegalDisclosure } from '@/components/onboarding/SubscriptionLegalDisclosure';
 import { PromoCodeSheet } from '@/components/PromoCodeSheet';
-import { restorePurchasesViaStoreKit } from '@/lib/iap-restore';
+import { restoreFailureMessage, restorePurchasesViaStoreKit } from '@/lib/iap-restore';
 import { clearPaywallResumeFlag, saveOnboardingProgress } from '@/lib/onboarding-local-state';
 import { clearTrustedPaywallPurchase, subscribeTrustedPaywallPurchase } from '@/lib/trusted-paywall-purchase';
 import { isReferralEnabled, reconcileReferralPurchase } from '@/lib/referral';
@@ -522,15 +522,13 @@ export function PaywallSuperwall({ sport, competitionDate }: PaywallSuperwallPro
         if (res.ok) {
           await refreshUserState().catch(() => {});
         } else {
-          const message =
-            res.reason === 'no_purchases' || res.reason === 'no_original_tx_id'
-              ? 'No active subscription was found on this Apple ID. Tap Continue to start a free trial.'
-              : res.reason === 'unsupported_platform'
-                ? 'Restore is only available on iOS.'
-                : res.reason === 'sdk_unavailable'
-                  ? 'Restore is unavailable in this build. Please try again from a release build.'
-                  : 'Could not verify your purchase. Please check your connection and try again.';
-          Alert.alert('Restore purchases', message);
+          Alert.alert(
+            'Restore purchases',
+            restoreFailureMessage(
+              res,
+              'No active subscription was found on this Apple ID. Tap Continue to start a free trial.',
+            ),
+          );
         }
       } finally {
         setIsRestoring(false);
