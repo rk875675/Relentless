@@ -392,15 +392,47 @@ def strip_ambient(block):
 # Dropping an empty string is always safe, at any nesting depth: every schema
 # already treats an omitted optional key identically to (or more leniently
 # than) "" — either a default fills in "" anyway, or the field was going to
-# fail validation either way. Never changes a required (non-optional) field's
-# pass/fail outcome. Recurses through nested dicts/lists (fields[], pattern[],
-# steps[], ...) so the fix isn't limited to whichever field bit us first.
-def drop_empty_optional_strings(value):
+# fail validation either way. Recurses through nested dicts/lists (fields[],
+# pattern[], steps[], ...) so the fix isn't limited to whichever field bit us first.
+# EXCEPTION: REQUIRED_EMPTY_OK lists required plain z.string() fields where ""
+# is valid and omitting the key FAILS validation (prompt_cards.summary.header).
+# Keep it in sync with content_blocks.ts; validate_blocks_with_schema() below
+# is the backstop if a new one is added.
+REQUIRED_EMPTY_OK = {("summary", "header")}
+
+
+def drop_empty_optional_strings(value, parent_key=None):
     if isinstance(value, dict):
-        return {k: drop_empty_optional_strings(v) for k, v in value.items() if v != ""}
+        return {
+            k: drop_empty_optional_strings(v, k)
+            for k, v in value.items()
+            if v != "" or (parent_key, k) in REQUIRED_EMPTY_OK
+        }
     if isinstance(value, list):
-        return [drop_empty_optional_strings(v) for v in value]
+        return [drop_empty_optional_strings(v, parent_key) for v in value]
     return value
+
+
+# The server validates content_blocks with the shared Zod schema and, on ANY
+# failure, nulls the lesson's blocks -> the app renders a bare timer. Run that
+# exact schema here before writing anything so a bad pack fails loudly instead.
+_VALIDATOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "validate_content_blocks.ts")
+
+
+def validate_blocks_with_schema(lessons):
+    """lessons: [{"sequence": int, "content_blocks": {...}}]. Exits on failure."""
+    payload = json.dumps(lessons, ensure_ascii=False)
+    try:
+        result = subprocess.run(
+            ["deno", "run", "--quiet", "--allow-import", _VALIDATOR],
+            input=payload, capture_output=True, text=True, encoding="utf-8", timeout=180,
+        )
+    except FileNotFoundError:
+        sys.exit("ERROR: deno is required to validate content_blocks against the app schema.")
+    print(result.stdout.rstrip())
+    if result.returncode != 0:
+        sys.exit("ERROR: content_blocks failed the app schema (above). Nothing was written "
+                 "to the database. Fix the loader/pack and re-run.\n" + result.stderr[-2000:])
 
 
 # Coach Portal 2026-07-01 breathing changes (manifest schema still "2.0"):
@@ -952,6 +984,30 @@ def main():
     print(f"\nPack: coach={ck}  program={pk}  lessons={len(program['lessons'])}"
           f"  {'(DRY RUN)' if args.dry_run else ''}\n")
 
+    # --- Build + schema-validate every lesson BEFORE any DB write ---
+    built_blocks = {}
+    for lesson in program["lessons"]:
+        seq = lesson["sequence"]
+        out_blocks = []
+        for b in lesson["blocks"]:
+            if b["type"] == "voiceover":
+                out_blocks.append(build_voiceover(b, pack_dir, args.dry_run, warnings))
+            elif b["type"] in PASSTHROUGH_TYPES:
+                # Already schema-shaped; strip ambient_audio (no ambient in these
+                # lessons), drop any "" the portal left on an optional field
+                # (see drop_empty_optional_strings), and normalize breathing
+                # (visual_cues / mid_overlays).
+                out_blocks.append(
+                    normalize_breathing(drop_empty_optional_strings(strip_ambient(b)))
+                )
+            else:
+                raise ValueError(f"lesson {seq}: unknown block type {b['type']!r}")
+        validate_lesson(seq, out_blocks, warnings)
+        built_blocks[seq] = out_blocks
+    validate_blocks_with_schema(
+        [{"sequence": s, "content_blocks": {"blocks": bl}} for s, bl in built_blocks.items()]
+    )
+
     # --- Coach profile: live portal profile wins over the pack's snapshot ---
     cf = coachform_profile(ck, warnings)
     print("coach profile: merged from Coach Form portal" if cf
@@ -1031,7 +1087,13 @@ def main():
     long_bio_val = pick("bio", coach.get("bio"))
     if long_bio_val:
         coach_row["long_bio"] = long_bio_val
-    coach_sport = pick("sport", program.get("sport"))
+    # Portal packs still say "General" for a sport-agnostic program. The app shows "All Sports".
+    def sport_label(value):
+        if isinstance(value, str) and value.strip().lower() == "general":
+            return "All Sports"
+        return value
+
+    coach_sport = sport_label(pick("sport", program.get("sport")))
     if coach_sport:
         coach_row["sport"] = coach_sport
     if cf:
@@ -1080,7 +1142,7 @@ def main():
         "program_key": pk,
         "title": program["title"],
         "description": program.get("description"),
-        "sport": program.get("sport"),
+        "sport": sport_label(program.get("sport")),
         "level": program.get("level"),
         "published": True,
         "production_ready": bool(args.publish),
@@ -1096,22 +1158,7 @@ def main():
     # --- Lessons ---
     for lesson in program["lessons"]:
         seq = lesson["sequence"]
-        out_blocks = []
-        for b in lesson["blocks"]:
-            if b["type"] == "voiceover":
-                out_blocks.append(build_voiceover(b, pack_dir, args.dry_run, warnings))
-            elif b["type"] in PASSTHROUGH_TYPES:
-                # Already schema-shaped; strip ambient_audio (no ambient in these
-                # lessons), drop any "" the portal left on an optional field
-                # (see drop_empty_optional_strings), and normalize breathing
-                # (visual_cues / mid_overlays).
-                out_blocks.append(
-                    normalize_breathing(drop_empty_optional_strings(strip_ambient(b)))
-                )
-            else:
-                raise ValueError(f"lesson {seq}: unknown block type {b['type']!r}")
-
-        validate_lesson(seq, out_blocks, warnings)
+        out_blocks = built_blocks[seq]
         duration = estimate_duration(out_blocks)
         content_blocks = {"blocks": out_blocks}
         lesson_id = str(uuid.uuid5(UUID_NS, f"{ck}:{pk}:{seq}"))
