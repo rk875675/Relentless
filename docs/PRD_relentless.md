@@ -172,10 +172,11 @@ After app open/refresh following inactivity, the rings show a temporary red delt
 On tap, a short explanation shows the exact percentage gained/lost and why.
 Streak rules
 Streak is tied to Daily Workout completion.
-Each 30-day program includes one freebie miss.
-The first missed day in that 30-day program does not break the streak.
-Every later missed day breaks the streak.
-Every missed day after the freebie also triggers a required reflection journal.
+Each user gets one streak freeze per calendar week.
+The week starts Monday at the user’s device-local midnight. A freeze used during the week is available again as Sunday turns into Monday.
+A streak freeze covers exactly one missed day. That missed day does not break the streak, and using the freeze consumes it until the next Monday.
+A gap of two or more missed days breaks the streak. A one-day gap after this week’s freeze is already used also breaks the streak.
+Every missed day that the freeze does not cover also triggers a required reflection journal.
 The contents and logic of the miss reflection journal remain abstract for now.
 Competition countdown
 Competition countdown is in scope as a retention / context feature.
@@ -191,7 +192,7 @@ lessons
 Daily Workouts
 and/or competition context
 Missed-day reflection journaling
-Every missed day after the freebie triggers a required reflection journal entry.
+Every missed day that the streak freeze does not cover triggers a required reflection journal entry.
 This is separate from normal session journaling for clarity.
 The contents and logic of the miss reflection journal remain abstract for now.
 Do not invent AI interpretation, coaching generation, or complex journaling behavior.
@@ -373,11 +374,20 @@ If the code pool is exhausted or a batch has not been loaded, sharing fails
 closed with a safe error. A code is never invented or synthesized.
 
 10.5.8 Presentation
-The share CTA appears as an in-app popup after the user finishes a lesson and
-returns to the home screen, at most twice per calendar month, and only when the
-user is currently eligible.
+The share CTA appears as an in-app popup when the user returns to the home
+screen after finishing a lesson, and only when the user is currently eligible.
+Finishing a lesson pack shows a pack variant of that same popup instead of the
+lesson variant: same offer and same rules, with the line to share that lesson
+pack with a friend, naming the pack they just finished. A pack finish does not
+also show the lesson variant. After a showing of either variant (dismissed or
+tapped through), the next one waits a random 8–10 days, with at most 3
+showings per calendar month in total. Lesson and pack showings share that cap,
+that gap, and the post-share suppression. Once the user sends their code from
+the share sheet, neither variant shows again until their current billing period
+ends. (Amended 2026-10-26; pack completion shows the pack variant instead of
+the lesson variant. The monthly cap stays 3 showings total across both.)
 The home screen has no modal coordinator today, so the referral popup must have
-explicit priority against the existing streak-freebie modal, push-permission
+explicit priority against the existing streak-freeze modal, push-permission
 prompt, and native review prompt, and must never present alongside them.
 Profile contains a referral space that is share-only: invite status, how the
 offer works, and the apply action when a reward is ready. Profile does not accept
