@@ -7,10 +7,11 @@ import {
   successResponse,
 } from "../_shared/response.ts";
 import { getUser } from "../_shared/auth.ts";
-import { requireEntitlement } from "../_shared/entitlement.ts";
-import { checkRateLimit } from "../_shared/ratelimit.ts";
+import { guardRequest } from "../_shared/request_guard.ts";
 import { resolveLocalTodayYmd } from "../_shared/client_day.ts";
 import { emitPackActivated } from "../_shared/pack_analytics.ts";
+import { canSeeUnreleased, previewLockedOut } from "../_shared/preview_access.ts";
+import { getStableSignedUrls } from "../_shared/stable_signed_urls.ts";
 
 // The original live program. Used only as the default active program when a
 // profile has no active_program_id set (legacy rows backfilled by migration).
@@ -21,7 +22,66 @@ const PROGRAM_VERSION = "v1";
 // Coach photos are uploaded by the loader into the lesson-audio bucket
 // (no dedicated image bucket yet — see scripts/03_loader.py IMAGE_BUCKET).
 const IMAGE_BUCKET = "lesson-audio";
-const SIGNED_URL_TTL = 3600; // 1 hour
+// Reused image URLs keep at least this long so clients can cache list
+// responses for a while without holding expired image links.
+const IMAGE_URL_MIN_REMAINING_SEC = 30 * 60;
+
+function isAbsoluteUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
+}
+
+const COACH_PROFILE_COLUMNS =
+  "id, coach_key, name, sport, credentials, bio, long_bio, avatar_url, offer_label, external_url, intro_video_path, intro_video_approved";
+
+type CoachRow = {
+  id: string;
+  coach_key?: string | null;
+  name?: string | null;
+  sport?: string | null;
+  credentials?: string | null;
+  bio?: string | null;
+  long_bio?: string | null;
+  avatar_url?: string | null;
+  offer_label?: string | null;
+  external_url?: string | null;
+  intro_video_path?: string | null;
+  intro_video_approved?: boolean | null;
+};
+
+/** Storage paths that need signing for a coach profile (avatar + approved intro). */
+function coachMediaPaths(coach: CoachRow): string[] {
+  const paths: string[] = [];
+  if (coach.avatar_url && !isAbsoluteUrl(coach.avatar_url)) paths.push(coach.avatar_url);
+  const video = coach.intro_video_path ?? null;
+  if (video && coach.intro_video_approved === true && !isAbsoluteUrl(video)) paths.push(video);
+  return paths;
+}
+
+/**
+ * Same coach shape the lesson start screen passes into /coach/[key].
+ * Null when the pack has no coach row. Older clients ignore the field.
+ */
+function coachProfilePayload(
+  coach: CoachRow | undefined,
+  resolveImage: (path: string | null | undefined) => string | null,
+): Record<string, unknown> | null {
+  if (!coach?.name) return null;
+  const videoPath = coach.intro_video_path ?? null;
+  const introVideoUrl = videoPath && coach.intro_video_approved === true
+    ? resolveImage(videoPath)
+    : null;
+  return {
+    coach_key: coach.coach_key ?? null,
+    name: coach.name,
+    credentials: coach.credentials ?? null,
+    bio: coach.bio ?? null,
+    long_bio: coach.long_bio ?? null,
+    avatar_url: resolveImage(coach.avatar_url),
+    offer_label: coach.offer_label ?? null,
+    external_url: coach.external_url ?? null,
+    intro_video_url: introVideoUrl,
+  };
+}
 
 const SelectBodySchema = z.object({
   program_id: z.string().uuid(),
@@ -30,8 +90,10 @@ const SelectBodySchema = z.object({
 
 // GET /programs        — programs (excluding the user's ACTIVE one) for the Home
 //                        "More programs you might like" rail. Non-dev users only
-//                        ever see production_ready programs; is_dev accounts also
-//                        see preview ones. Each row carries the user's per-pack
+//                        ever see production_ready programs, plus a pack whose
+//                        preview_user_id is their account. is_dev accounts also
+//                        see every preview pack.
+//                        Each row carries the user's per-pack
 //                        progress (started / current_day) so the client can offer
 //                        Continue vs Restart.
 // POST /programs/select — switch the active pack { program_id, mode }.
@@ -50,21 +112,21 @@ Deno.serve(async (req) => {
   const auth = await getUser(req, supabase, requestId);
   if (!auth.ok) return auth.response;
 
-  const rl = await checkRateLimit(
-    auth.userId,
-    requestId,
-    req.method === "GET" ? "authenticated-read" : "authenticated-write",
-  );
-  if (!rl.ok) return rl.response;
-
-  const entitlement = await requireEntitlement(supabase, auth.userId, requestId);
-  if (!entitlement.ok) return entitlement.response;
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("is_dev, active_program_id, current_program_day")
-    .eq("id", auth.userId)
-    .maybeSingle();
+  // Profile is a plain read, so it loads alongside the guard checks.
+  const [guard, { data: profile }] = await Promise.all([
+    guardRequest(
+      supabase,
+      auth.userId,
+      requestId,
+      req.method === "GET" ? "authenticated-read" : "authenticated-write",
+    ),
+    supabase
+      .from("profiles")
+      .select("is_dev, active_program_id, current_program_day")
+      .eq("id", auth.userId)
+      .maybeSingle(),
+  ]);
+  if (!guard.ok) return guard.response;
   const isDev = profile?.is_dev === true;
   const activeProgramId = (profile?.active_program_id as string | null) ?? SPRINT_PROGRAM_ID;
   const activeProgramDay = typeof profile?.current_program_day === "number"
@@ -125,32 +187,91 @@ async function handleList(
 ): Promise<Response> {
   let query = supabase
     .from("programs")
-    .select("id, title, sport, coach_id, cover_image")
+    .select("id, title, sport, coach_id, cover_image, preview_user_id")
     .eq("published", true);
   if (!includeActive) query = query.neq("id", activeProgramId);
-  if (!isDev) query = query.eq("production_ready", true);
+  if (!isDev) {
+    query = query.or(`production_ready.eq.true,preview_user_id.eq.${userId}`);
+  }
 
-  const { data: programs, error } = await query.order("created_at", {
+  const { data: programRows, error } = await query.order("created_at", {
     ascending: true,
   });
   if (error) {
     return errorResponse(500, "INTERNAL_ERROR", "Failed to fetch programs", requestId);
   }
+  // A preview_user_id on a live pack still hides it from other non-dev
+  // accounts. Dev accounts keep seeing it.
+  const programs = (programRows ?? []).filter(
+    (p: { preview_user_id?: string | null }) =>
+      !previewLockedOut(p.preview_user_id, userId, isDev),
+  );
 
   const programIds = (programs ?? []).map((p: { id: string }) => p.id);
+  const hasSprint = programIds.includes(SPRINT_PROGRAM_ID);
+  const coachIds = [
+    ...new Set((programs ?? []).map((p: { coach_id: string }) => p.coach_id)),
+  ];
 
-  // Day-1 lesson per program, so the client can open a program's first
-  // workout directly. Preview lessons stay gated by the lesson detail
-  // endpoint itself (404 for non-dev users), and programs without lessons
-  // (e.g. demo rows) simply get null.
-  const { data: day1Lessons } = programIds.length > 0
-    ? await supabase
-        .from("lessons")
-        .select("id, program_id")
-        .in("program_id", programIds)
-        .eq("sequence", 1)
-        .eq("published", true)
-    : { data: [] };
+  // Independent reads run in parallel; only the final-lesson completion
+  // lookup below depends on their results.
+  const [
+    { data: day1Lessons },
+    { data: states },
+    { data: lessonRows },
+    { count: scheduleCount },
+    { data: finalSchedRow },
+    { data: coaches },
+  ] = await Promise.all([
+    // Day-1 lesson per program, so the client can open a program's first
+    // workout directly. Lesson detail still 404s for anyone who cannot see
+    // that pack. Programs without lessons (e.g. demo rows) simply get null.
+    programIds.length > 0
+      ? supabase
+          .from("lessons")
+          .select("id, program_id")
+          .in("program_id", programIds)
+          .eq("sequence", 1)
+          .eq("published", true)
+      : Promise.resolve({ data: [] }),
+    // Per-pack progress so the client can offer Continue vs Restart.
+    programIds.length > 0
+      ? supabase
+          .from("user_program_state")
+          .select("program_id, current_day, started")
+          .eq("user_id", userId)
+          .in("program_id", programIds)
+      : Promise.resolve({ data: [] }),
+    programIds.length > 0
+      ? supabase
+          .from("lessons")
+          .select("program_id, id, sequence")
+          .in("program_id", programIds)
+          .eq("published", true)
+      : Promise.resolve({ data: [] }),
+    hasSprint && includeActive
+      ? supabase
+          .from("program_schedule")
+          .select("day_number", { count: "exact", head: true })
+          .eq("program_version", PROGRAM_VERSION)
+      : Promise.resolve({ count: null }),
+    hasSprint
+      ? supabase
+          .from("program_schedule")
+          .select("lesson_id")
+          .eq("program_version", PROGRAM_VERSION)
+          .order("day_number", { ascending: false })
+          .limit(1)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    coachIds.length > 0
+      ? supabase
+          .from("coaches")
+          .select(COACH_PROFILE_COLUMNS)
+          .in("id", coachIds)
+      : Promise.resolve({ data: [] }),
+  ]);
+
   const day1ByProgram = new Map(
     (day1Lessons ?? []).map((l: { id: string; program_id: string }) => [
       l.program_id,
@@ -158,14 +279,6 @@ async function handleList(
     ]),
   );
 
-  // Per-pack progress so the client can offer Continue vs Restart.
-  const { data: states } = programIds.length > 0
-    ? await supabase
-        .from("user_program_state")
-        .select("program_id, current_day, started")
-        .eq("user_id", userId)
-        .in("program_id", programIds)
-    : { data: [] };
   const stateByProgram = new Map(
     (states ?? []).map((s: { program_id: string; current_day: number; started: boolean }) => [
       s.program_id,
@@ -186,11 +299,6 @@ async function handleList(
   const finalLessonByProgram = new Map<string, string>();
   if (programIds.length > 0) {
     const maxSeqByProgram = new Map<string, number>();
-    const { data: lessonRows } = await supabase
-      .from("lessons")
-      .select("program_id, id, sequence")
-      .in("program_id", programIds)
-      .eq("published", true);
     for (const row of lessonRows ?? []) {
       const pid = row.program_id as string;
       totalDaysByProgram.set(pid, (totalDaysByProgram.get(pid) ?? 0) + 1);
@@ -200,25 +308,12 @@ async function handleList(
         finalLessonByProgram.set(pid, row.id as string);
       }
     }
-    if (programIds.includes(SPRINT_PROGRAM_ID)) {
-      if (includeActive) {
-        const { count: scheduleCount } = await supabase
-          .from("program_schedule")
-          .select("day_number", { count: "exact", head: true })
-          .eq("program_version", PROGRAM_VERSION);
-        if (typeof scheduleCount === "number" && scheduleCount > 0) {
-          totalDaysByProgram.set(SPRINT_PROGRAM_ID, scheduleCount);
-        }
+    if (hasSprint) {
+      if (includeActive && typeof scheduleCount === "number" && scheduleCount > 0) {
+        totalDaysByProgram.set(SPRINT_PROGRAM_ID, scheduleCount);
       }
       // The Sprint's final lesson is defined by its schedule (max day_number),
       // not lessons.sequence — override whatever the pass above found.
-      const { data: finalSchedRow } = await supabase
-        .from("program_schedule")
-        .select("lesson_id")
-        .eq("program_version", PROGRAM_VERSION)
-        .order("day_number", { ascending: false })
-        .limit(1)
-        .maybeSingle();
       if (finalSchedRow?.lesson_id) {
         finalLessonByProgram.set(SPRINT_PROGRAM_ID, finalSchedRow.lesson_id as string);
       }
@@ -250,40 +345,35 @@ async function handleList(
     }
   }
 
-  const coachIds = [
-    ...new Set((programs ?? []).map((p: { coach_id: string }) => p.coach_id)),
-  ];
-  const { data: coaches } = coachIds.length > 0
-    ? await supabase
-        .from("coaches")
-        .select("id, name, sport, avatar_url")
-        .in("id", coachIds)
-    : { data: [] };
   const coachById = new Map(
     (coaches ?? []).map((c: { id: string }) => [c.id, c]),
   );
 
+  // One batched, cache-backed signing pass for every avatar, approved intro, and cover path.
+  const storagePaths: string[] = [];
+  for (const c of (coaches ?? []) as CoachRow[]) {
+    storagePaths.push(...coachMediaPaths(c));
+  }
+  for (const p of (programs ?? []) as Array<{ cover_image?: string | null }>) {
+    if (p.cover_image && !isAbsoluteUrl(p.cover_image)) storagePaths.push(p.cover_image);
+  }
+  const signedByPath = await getStableSignedUrls(
+    supabase,
+    IMAGE_BUCKET,
+    storagePaths,
+    IMAGE_URL_MIN_REMAINING_SEC,
+  );
+  const resolveImage = (path: string | null | undefined): string | null => {
+    if (!path) return null;
+    return isAbsoluteUrl(path) ? path : signedByPath.get(path) ?? null;
+  };
+
   const items = await Promise.all(
     (programs ?? []).map(async (p: Record<string, unknown>) => {
-      const coach = coachById.get(p.coach_id as string) as
-        | { name?: string; sport?: string | null; avatar_url?: string | null }
-        | undefined;
+      const coach = coachById.get(p.coach_id as string) as CoachRow | undefined;
 
-      let avatarUrl = coach?.avatar_url ?? null;
-      if (avatarUrl && !/^https?:\/\//i.test(avatarUrl)) {
-        const { data: signed } = await supabase.storage
-          .from(IMAGE_BUCKET)
-          .createSignedUrl(avatarUrl, SIGNED_URL_TTL);
-        avatarUrl = signed?.signedUrl ?? null;
-      }
-
-      let coverUrl = (p.cover_image as string | null) ?? null;
-      if (coverUrl && !/^https?:\/\//i.test(coverUrl)) {
-        const { data: signedCover } = await supabase.storage
-          .from(IMAGE_BUCKET)
-          .createSignedUrl(coverUrl, SIGNED_URL_TTL);
-        coverUrl = signedCover?.signedUrl ?? null;
-      }
+      const avatarUrl = resolveImage(coach?.avatar_url);
+      const coverUrl = resolveImage(p.cover_image as string | null);
 
       const state = stateByProgram.get(p.id as string);
       const isActiveProgram = includeActive && p.id === activeProgramId;
@@ -313,6 +403,7 @@ async function handleList(
         coach_name: coach?.name ?? "",
         coach_sport: coach?.sport ?? (p.sport as string | null) ?? null,
         coach_avatar_url: avatarUrl,
+        coach: coachProfilePayload(coach, resolveImage),
         day1_lesson_id: day1ByProgram.get(p.id as string) ?? null,
         started,
         current_day: currentDay,
@@ -351,37 +442,50 @@ async function handleDetail(
 
   const { data: program, error: progErr } = await supabase
     .from("programs")
-    .select("id, title, sport, coach_id, cover_image, published, production_ready")
+    .select("id, title, sport, coach_id, cover_image, published, production_ready, preview_user_id")
     .eq("id", parsed.data)
     .maybeSingle();
 
   if (progErr || !program || program.published !== true) {
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
-  if (program.production_ready !== true && !isDev) {
+  const detailPreviewUserId = program.preview_user_id as string | null;
+  if (previewLockedOut(detailPreviewUserId, userId, isDev)) {
+    return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
+  }
+  if (!canSeeUnreleased(detailPreviewUserId, userId, isDev) && program.production_ready !== true) {
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
 
-  const { data: coachRow } = await supabase
-    .from("coaches")
-    .select("name, sport, avatar_url")
-    .eq("id", program.coach_id as string)
-    .maybeSingle();
+  const [{ data: coachRow }, { data: state }] = await Promise.all([
+    supabase
+      .from("coaches")
+      .select(COACH_PROFILE_COLUMNS)
+      .eq("id", program.coach_id as string)
+      .maybeSingle(),
+    supabase
+      .from("user_program_state")
+      .select("current_day, started")
+      .eq("user_id", userId)
+      .eq("program_id", parsed.data)
+      .maybeSingle(),
+  ]);
 
-  let avatarUrl = (coachRow?.avatar_url as string | null) ?? null;
-  if (avatarUrl && !/^https?:\/\//i.test(avatarUrl)) {
-    const { data: signed } = await supabase.storage
-      .from(IMAGE_BUCKET)
-      .createSignedUrl(avatarUrl, SIGNED_URL_TTL);
-    avatarUrl = signed?.signedUrl ?? null;
-  }
-
-  const { data: state } = await supabase
-    .from("user_program_state")
-    .select("current_day, started")
-    .eq("user_id", userId)
-    .eq("program_id", parsed.data)
-    .maybeSingle();
+  const detailCoach = (coachRow ?? undefined) as CoachRow | undefined;
+  const detailMedia = detailCoach ? coachMediaPaths(detailCoach) : [];
+  const detailSigned = detailMedia.length > 0
+    ? await getStableSignedUrls(
+      supabase,
+      IMAGE_BUCKET,
+      detailMedia,
+      IMAGE_URL_MIN_REMAINING_SEC,
+    )
+    : new Map<string, string>();
+  const resolveDetailImage = (path: string | null | undefined): string | null => {
+    if (!path) return null;
+    return isAbsoluteUrl(path) ? path : detailSigned.get(path) ?? null;
+  };
+  const avatarUrl = resolveDetailImage(detailCoach?.avatar_url);
 
   const isActiveProgram = parsed.data === activeProgramId;
   // Active pack: the profile pointer is the live truth (drives /lessons/next);
@@ -416,7 +520,9 @@ async function handleDetail(
       .select("id, title, duration_seconds")
       .in("id", schedLessonIds.length > 0 ? schedLessonIds : ["00000000-0000-0000-0000-000000000000"])
       .eq("published", true);
-    if (!isDev) lessonsQuery = lessonsQuery.eq("production_ready", true);
+    if (!canSeeUnreleased(detailPreviewUserId, userId, isDev)) {
+      lessonsQuery = lessonsQuery.eq("production_ready", true);
+    }
     const { data: metaRows } = await lessonsQuery;
     const metaById = new Map(
       (metaRows ?? []).map((l: { id: string; title: string; duration_seconds: number }) => [l.id, l]),
@@ -443,7 +549,9 @@ async function handleDetail(
       .eq("program_id", parsed.data)
       .eq("published", true)
       .order("sequence", { ascending: true });
-    if (!isDev) lessonsQuery = lessonsQuery.eq("production_ready", true);
+    if (!canSeeUnreleased(detailPreviewUserId, userId, isDev)) {
+      lessonsQuery = lessonsQuery.eq("production_ready", true);
+    }
     const { data: rows } = await lessonsQuery;
 
     lessonRows = (rows ?? []).map((l: {
@@ -497,6 +605,7 @@ async function handleDetail(
       coach_name: coachRow?.name ?? "",
       coach_sport: coachRow?.sport ?? (program.sport as string | null) ?? null,
       coach_avatar_url: avatarUrl,
+      coach: coachProfilePayload(detailCoach, resolveDetailImage),
       cover_image: (program.cover_image as string | null) ?? null,
       started,
       current_day: currentDay,
@@ -540,14 +649,18 @@ async function handleSelect(
   // Validate the target program is servable to this user.
   const { data: program } = await supabase
     .from("programs")
-    .select("id, published, production_ready, title, program_key, coach_id")
+    .select("id, published, production_ready, title, program_key, coach_id, preview_user_id")
     .eq("id", program_id)
     .maybeSingle();
 
   if (!program || program.published !== true) {
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
-  if (program.production_ready !== true && !isDev) {
+  const selectPreviewUserId = program.preview_user_id as string | null;
+  if (previewLockedOut(selectPreviewUserId, userId, isDev)) {
+    return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
+  }
+  if (!canSeeUnreleased(selectPreviewUserId, userId, isDev) && program.production_ready !== true) {
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
 

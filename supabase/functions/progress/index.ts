@@ -6,8 +6,7 @@ import {
   successResponse,
 } from "../_shared/response.ts";
 import { getUser } from "../_shared/auth.ts";
-import { requireEntitlement } from "../_shared/entitlement.ts";
-import { checkRateLimit } from "../_shared/ratelimit.ts";
+import { guardRequest } from "../_shared/request_guard.ts";
 import { parseProgramAnchor, resolveLocalTodayYmd } from "../_shared/client_day.ts";
 import { ensureProgramStartIfHome } from "../_shared/program_start.ts";
 import {
@@ -31,20 +30,17 @@ Deno.serve(async (req) => {
   const auth = await getUser(req, supabase, requestId);
   if (!auth.ok) return auth.response;
 
-  const rl = await checkRateLimit(auth.userId, requestId, "authenticated-read");
-  if (!rl.ok) return rl.response;
-
-  const entitlement = await requireEntitlement(supabase, auth.userId, requestId);
-  if (!entitlement.ok) return entitlement.response;
+  const guard = await guardRequest(supabase, auth.userId, requestId, "authenticated-read");
+  if (!guard.ok) return guard.response;
 
   const localYmd = resolveLocalTodayYmd(req);
   const anchor = parseProgramAnchor(req);
-  await ensureProgramStartIfHome(supabase, auth.userId, localYmd, anchor);
 
   // Current progress + total completions in parallel (read-only — no writes).
   // Decay is computed for display but NOT persisted here; the complete_lesson
   // RPC applies decay atomically before scoring, so the persisted row stays
-  // correct without a write-on-read race.
+  // correct without a write-on-read race. The program-start anchor write is
+  // independent of these reads, so it runs alongside them.
   const [{ data: progressRow }, { count: totalCompletions }] = await Promise.all([
     supabase
       .from("user_progress")
@@ -55,6 +51,7 @@ Deno.serve(async (req) => {
       .from("user_lesson_completions")
       .select("id", { count: "exact", head: true })
       .eq("user_id", auth.userId),
+    ensureProgramStartIfHome(supabase, auth.userId, localYmd, anchor),
   ]);
 
   let scores: MacScores = {

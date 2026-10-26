@@ -4,13 +4,13 @@ import { HOME_PROGRAM_ANCHOR_HEADERS } from './device-calendar';
 const _cache = new Map<string, { data: unknown; ts: number }>();
 const TTL = 120_000; // 2 minutes — covers typical tab-switching; pull-to-refresh busts cache
 
-export function getCached<T>(key: string): T | null {
+/** `maxAgeMs` lets stale-while-revalidate callers show older data instantly. */
+export function getCached<T>(key: string, maxAgeMs: number = TTL): T | null {
   const entry = _cache.get(key);
   if (!entry) return null;
-  if (Date.now() - entry.ts > TTL) {
-    _cache.delete(key);
-    return null;
-  }
+  // Too old for this caller only; another caller may accept an older copy,
+  // so keep it until it's overwritten or busted.
+  if (Date.now() - entry.ts > maxAgeMs) return null;
   return entry.data as T;
 }
 

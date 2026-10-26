@@ -7,17 +7,17 @@ import {
   successResponse,
 } from "../_shared/response.ts";
 import { getUser } from "../_shared/auth.ts";
-import { requireEntitlement } from "../_shared/entitlement.ts";
+import { guardRequest } from "../_shared/request_guard.ts";
 import {
   claimIdempotencyKey,
   storeIdempotencyResult,
 } from "../_shared/idempotency.ts";
-import { checkRateLimit } from "../_shared/ratelimit.ts";
 import { calendarDaysInclusiveYmd } from "../_shared/library.ts";
 import { parseProgramAnchor, resolveLocalTodayYmd } from "../_shared/client_day.ts";
 import { ensureProgramStartIfHome } from "../_shared/program_start.ts";
 import { ContentBlocksSchema } from "../_shared/content_blocks.ts";
 import { emitPackCompleted } from "../_shared/pack_analytics.ts";
+import { canSeeUnreleased, previewLockedOut } from "../_shared/preview_access.ts";
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
@@ -46,6 +46,44 @@ const PROGRAM_VERSION = "v1";
 const SPRINT_PROGRAM_ID = "b0000000-0000-0000-0000-000000000001";
 const AUDIO_BUCKET = "lesson-audio";
 const SIGNED_URL_TTL = 3600; // 1 hour
+
+async function programPreviewUserId(
+  supabase: ReturnType<typeof createServiceClient>,
+  programId: string | null,
+): Promise<string | null> {
+  if (!programId) return null;
+  const { data } = await supabase
+    .from("programs")
+    .select("preview_user_id")
+    .eq("id", programId)
+    .maybeSingle();
+  return (data?.preview_user_id as string | null) ?? null;
+}
+
+// Unpublished lessons are playable by is_dev accounts and by the one account
+// named on programs.preview_user_id. A preview_user_id on a live pack still
+// hides that pack from other non-dev accounts.
+async function lessonVisibleToUser(
+  supabase: ReturnType<typeof createServiceClient>,
+  userId: string,
+  previewUserId: string | null,
+  productionReady: boolean | undefined,
+): Promise<boolean> {
+  const unreleased = productionReady === false;
+  const lockedToOther = typeof previewUserId === "string" &&
+    previewUserId.length > 0 &&
+    previewUserId !== userId;
+  if (!unreleased && !lockedToOther) return true;
+  const { data } = await supabase
+    .from("profiles")
+    .select("is_dev")
+    .eq("id", userId)
+    .maybeSingle();
+  const isDev = data?.is_dev === true;
+  if (previewLockedOut(previewUserId, userId, isDev)) return false;
+  if (unreleased && !canSeeUnreleased(previewUserId, userId, isDev)) return false;
+  return true;
+}
 
 // ---------------------------------------------------------------------------
 // Module-level cache for program_schedule (v1). This table has ~30 static rows
@@ -310,15 +348,13 @@ Deno.serve(async (req) => {
   const auth = await getUser(req, supabase, requestId);
   if (!auth.ok) return auth.response;
 
-  const rl = await checkRateLimit(
+  const guard = await guardRequest(
+    supabase,
     auth.userId,
     requestId,
     req.method === "GET" ? "authenticated-read" : "authenticated-write",
   );
-  if (!rl.ok) return rl.response;
-
-  const entitlement = await requireEntitlement(supabase, auth.userId, requestId);
-  if (!entitlement.ok) return entitlement.response;
+  if (!guard.ok) return guard.response;
 
   const url = new URL(req.url);
   const pathMatch = url.pathname.match(/\/lessons(?:\/(.+))?$/);
@@ -327,13 +363,18 @@ Deno.serve(async (req) => {
   if (req.method === "GET") {
     const localYmd = resolveLocalTodayYmd(req);
     const anchor = parseProgramAnchor(req);
-    await ensureProgramStartIfHome(supabase, auth.userId, localYmd, anchor);
+    // The one-time program_start_date write runs alongside the handler: only
+    // handleNextLegacy reads it, and a not-yet-set date just skips that
+    // fallback's pace gate (the RPC's gate was removed in 20261024190000).
+    const ensureStart = ensureProgramStartIfHome(supabase, auth.userId, localYmd, anchor);
 
-    if (subPath === "") {
-      return handleList(url, supabase, auth.userId, requestId, localYmd);
-    }
-    if (subPath === "next") return handleNext(supabase, auth.userId, requestId, localYmd);
-    return handleDetail(supabase, subPath, auth.userId, requestId, localYmd);
+    const handled = subPath === ""
+      ? handleList(url, supabase, auth.userId, requestId, localYmd)
+      : subPath === "next"
+        ? handleNext(supabase, auth.userId, requestId, localYmd)
+        : handleDetail(supabase, subPath, auth.userId, requestId, localYmd);
+    const [response] = await Promise.all([handled, ensureStart]);
+    return response;
   }
 
   const completeMatch = subPath.match(/^([^/]+)\/complete$/);
@@ -400,6 +441,26 @@ async function handleList(
       ? currentProgramDay
       : 1;
 
+  // Live packs assigned to someone else stay hidden from non-dev accounts.
+  // Unpublished packs are already excluded by the production_ready filter
+  // below, except the one assigned to this user. Dev accounts see every pack.
+  let lockedProgramIds: string[] = [];
+  let previewProgramIds: string[] = [];
+  if (!isDev) {
+    const { data: previewPrograms, error: previewErr } = await supabase
+      .from("programs")
+      .select("id, preview_user_id, production_ready")
+      .not("preview_user_id", "is", null);
+    if (previewErr) {
+      return errorResponse(500, "INTERNAL_ERROR", "Failed to fetch lessons", requestId);
+    }
+    for (const p of previewPrograms ?? []) {
+      const row = p as { id: string; preview_user_id: string; production_ready: boolean };
+      if (row.preview_user_id === userId) previewProgramIds.push(row.id);
+      else if (row.production_ready === true) lockedProgramIds.push(row.id);
+    }
+  }
+
   // Library lessons (no program_id) are always fetched in full so they are
   // never crowded out by pack WODs competing for the same pagination window.
   let libraryQuery = supabase
@@ -421,7 +482,13 @@ async function handleList(
     .select(METADATA_COLUMNS, { count: "exact" })
     .eq("published", true)
     .not("program_id", "is", null);
-  if (!isDev) packQuery = packQuery.eq("production_ready", true);
+  if (!isDev) {
+    packQuery = previewProgramIds.length > 0
+      ? packQuery.or(
+        `production_ready.eq.true,program_id.in.(${previewProgramIds.join(",")})`,
+      )
+      : packQuery.eq("production_ready", true);
+  }
   const { data: packLessons, error: packError, count: packCount } = await packQuery
     .order("sort_order", { ascending: true })
     .range(from, to);
@@ -430,8 +497,28 @@ async function handleList(
     return errorResponse(500, "INTERNAL_ERROR", "Failed to fetch lessons", requestId);
   }
 
-  const lessons = [...(libraryLessons ?? []), ...(packLessons ?? [])];
-  const count = (libraryLessons?.length ?? 0) + (packCount ?? 0);
+  // Drop locked packs after the page query. Chaining another PostgREST filter
+  // here blows the Supabase client's type depth; one preview pack is small.
+  const lockedSet = new Set(lockedProgramIds);
+  const visiblePackLessons = (packLessons ?? []).filter(
+    (l: { program_id?: string | null }) =>
+      !l.program_id || !lockedSet.has(l.program_id),
+  );
+  let hiddenLessonCount = 0;
+  if (lockedProgramIds.length > 0) {
+    const { count: hiddenCount, error: hiddenErr } = await supabase
+      .from("lessons")
+      .select("id", { count: "exact", head: true })
+      .eq("published", true)
+      .in("program_id", lockedProgramIds);
+    if (hiddenErr) {
+      return errorResponse(500, "INTERNAL_ERROR", "Failed to fetch lessons", requestId);
+    }
+    hiddenLessonCount = hiddenCount ?? 0;
+  }
+
+  const lessons = [...(libraryLessons ?? []), ...visiblePackLessons];
+  const count = (libraryLessons?.length ?? 0) + (packCount ?? 0) - hiddenLessonCount;
 
   const lessonIds = (lessons ?? []).map((l: { id: string }) => l.id);
   const { data: categories } =
@@ -618,26 +705,31 @@ async function handleDetail(
     return errorResponse(404, "NOT_FOUND", "Lesson not found", requestId);
   }
 
-  // Preview gate: not-production-ready lessons load ONLY for is_dev accounts.
-  // Everyone else gets the same 404 as a non-existent lesson.
-  if ((lesson as { production_ready?: boolean }).production_ready === false) {
-    const { data: prof } = await supabase
-      .from("profiles")
-      .select("is_dev")
-      .eq("id", userId)
-      .maybeSingle();
-    if (prof?.is_dev !== true) {
-      return errorResponse(404, "NOT_FOUND", "Lesson not found", requestId);
-    }
+  // The visibility gate and the response pieces load concurrently; nothing is
+  // returned until the gate has passed.
+  const [detailVisible, { data: categories }, enriched, extras] = await Promise.all([
+    (async () => {
+      const detailPreviewUserId = await programPreviewUserId(
+        supabase,
+        (lesson as { program_id?: string | null }).program_id ?? null,
+      );
+      return lessonVisibleToUser(
+        supabase,
+        userId,
+        detailPreviewUserId,
+        (lesson as { production_ready?: boolean }).production_ready,
+      );
+    })(),
+    supabase
+      .from("lesson_categories")
+      .select("category")
+      .eq("lesson_id", parsed.data),
+    resolveContentBlockUrls(supabase, lesson as Record<string, unknown>),
+    loadCoachAndProgram(supabase, lesson as Record<string, unknown>),
+  ]);
+  if (!detailVisible) {
+    return errorResponse(404, "NOT_FOUND", "Lesson not found", requestId);
   }
-
-  const { data: categories } = await supabase
-    .from("lesson_categories")
-    .select("category")
-    .eq("lesson_id", parsed.data);
-
-  const enriched = await resolveContentBlockUrls(supabase, lesson as Record<string, unknown>);
-  const extras = await loadCoachAndProgram(supabase, lesson as Record<string, unknown>);
   const sequence = (lesson as { sequence?: number | null }).sequence;
 
   return successResponse(
@@ -760,11 +852,15 @@ function nextLessonResponse(
   requestId: string,
   programComplete = false,
   packCoverImage: string | null = null,
+  completedToday = false,
 ): Response {
   const body: Record<string, unknown> = { data, request_id: requestId };
   if (repeatLesson) body.repeat_lesson = repeatLesson;
   if (programComplete) body.program_complete = true;
   if (packCoverImage) body.pack_cover_image = packCoverImage;
+  // True only after today's scheduled workout is already done. The home card
+  // uses this to drop the "Workout of the Day" label until the next local day.
+  if (completedToday) body.completed_today = true;
   return new Response(JSON.stringify(body), {
     status: 200,
     headers: { "Content-Type": "application/json", ...corsHeaders },
@@ -855,7 +951,14 @@ async function handleNext(
   // No lesson available (pace-gated or no lesson found)
   if (!rpc.lesson) {
     const repeatLesson = (rpc.repeat_lesson as Record<string, unknown> | null) ?? null;
-    return nextLessonResponse(null, repeatLesson, requestId);
+    return nextLessonResponse(
+      null,
+      repeatLesson,
+      requestId,
+      false,
+      null,
+      rpc.completed_today === true,
+    );
   }
 
   const lesson = rpc.lesson as Record<string, unknown>;
@@ -906,6 +1009,7 @@ async function handleNext(
 
   const lessonData = {
     ...enriched,
+    id: lesson.id,
     program_day: effectiveDay,
     program_version: isSprint ? PROGRAM_VERSION : null,
     categories: rpc.categories ?? [],
@@ -934,6 +1038,7 @@ async function handleNext(
     requestId,
     programComplete,
     packCoverImage,
+    rpc.completed_today === true,
   );
 }
 
@@ -985,7 +1090,7 @@ async function handleNextLegacy(
         completedToday && completedDay >= 1
           ? await lookupRepeatLesson(supabase, completedDay, activeProgramId)
           : null;
-      return nextLessonResponse(null, repeatLesson, requestId);
+      return nextLessonResponse(null, repeatLesson, requestId, false, null, completedToday);
     }
   }
 
@@ -994,7 +1099,7 @@ async function handleNextLegacy(
       completedToday && completedDay >= 1
         ? await lookupRepeatLesson(supabase, completedDay, activeProgramId)
         : null;
-    return nextLessonResponse(null, repeatLesson, requestId);
+    return nextLessonResponse(null, repeatLesson, requestId, false, null, completedToday);
   }
 
   const { data: lesson, error: lessonError } = await supabase
@@ -1018,6 +1123,7 @@ async function handleNextLegacy(
 
   const lessonData = {
     ...enriched,
+    id: lesson.id,
     program_day: effectiveDay,
     program_version: isSprint ? PROGRAM_VERSION : null,
     categories: (categories ?? []).map((c: { category: string }) => c.category),
@@ -1050,6 +1156,7 @@ async function handleNextLegacy(
     requestId,
     programComplete,
     packCoverImage,
+    completedToday,
   );
 }
 
@@ -1113,18 +1220,18 @@ async function handleComplete(
     return errorResponse(404, "NOT_FOUND", "Lesson not found", requestId);
   }
 
-  // Preview gate — mirrors handleDetail: non-production-ready lessons can only
-  // be completed by is_dev accounts. Everyone else gets the same 404 as a
-  // non-existent lesson, so preview content can't affect scores/streaks.
-  if ((lessonRow as { production_ready?: boolean }).production_ready === false) {
-    const { data: prof } = await supabase
-      .from("profiles")
-      .select("is_dev")
-      .eq("id", userId)
-      .maybeSingle();
-    if (prof?.is_dev !== true) {
-      return errorResponse(404, "NOT_FOUND", "Lesson not found", requestId);
-    }
+  const completePreviewUserId = await programPreviewUserId(
+    supabase,
+    (lessonRow as { program_id?: string | null }).program_id ?? null,
+  );
+  const completeVisible = await lessonVisibleToUser(
+    supabase,
+    userId,
+    completePreviewUserId,
+    (lessonRow as { production_ready?: boolean }).production_ready,
+  );
+  if (!completeVisible) {
+    return errorResponse(404, "NOT_FOUND", "Lesson not found", requestId);
   }
 
   const localYmd = resolveLocalTodayYmd(req);
