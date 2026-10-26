@@ -6,6 +6,14 @@ import {
   errorResponse,
   successResponse,
 } from "../_shared/response.ts";
+import {
+  calendarDaysBetween,
+  legacyReminderBody,
+  resolveTrialReminder,
+  trialCompletedToday,
+  type ReminderType,
+  type TrialLessonProgress,
+} from "./copy.ts";
 
 // ── Body schema ──────────────────────────────────────────────────────────────
 
@@ -73,8 +81,6 @@ type RawCandidate = {
   last_activity_date: string | null;
 };
 
-type ReminderType = "evening_nudge" | "multi_day_miss";
-
 type ResolvedCandidate = {
   userId: string;
   expoPushToken: string;
@@ -116,16 +122,6 @@ function getUserLocalDateTime(timezone: string): { localDate: string; localHour:
 }
 
 /**
- * Calendar-day difference between two YYYY-MM-DD strings.
- * Positive means lastDate is in the past relative to localDate.
- */
-function calendarDaysBetween(lastDate: string, localDate: string): number {
-  const a = new Date(lastDate + "T00:00:00");
-  const b = new Date(localDate + "T00:00:00");
-  return Math.round((b.getTime() - a.getTime()) / 86_400_000);
-}
-
-/**
  * Mirrors requireEntitlement() in _shared/entitlement.ts.
  * Returns true only for trial/active that haven't expired.
  */
@@ -136,15 +132,16 @@ function isEntitlementValid(status: string, expiresAt: string | null): boolean {
 }
 
 /**
- * Resolves which reminder type (if any) a candidate should receive right now.
+ * Paid subscribers, and trial users with 3+ lessons who have not completed
+ * one today. Also the fallback when trial progress cannot be loaded.
  * Priority: multi_day_miss > evening_nudge.
- * Returns null if neither applies.
+ * Returns null if neither applies (outside 7pm, or already completed today).
  */
 function resolveReminderType(
   candidate: RawCandidate,
   localDate: string,
   localHour: number,
-): { type: ReminderType; days: number } | null {
+): { type: "evening_nudge" | "multi_day_miss"; days: number } | null {
   // Must be in the 19:00–19:59 evening window
   if (localHour !== 19) return null;
 
@@ -168,6 +165,84 @@ function resolveReminderType(
   }
 
   return null;
+}
+
+const TrialProgressRowSchema = z.object({
+  user_id: z.string().uuid(),
+  lesson_count: z.number().int().nonnegative(),
+  last_local_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  nudged_before: z.boolean(),
+}).strict();
+
+/** Trial users in the 7pm window. Progress is loaded only for this set. */
+function trialUsersInEveningWindow(
+  candidates: RawCandidate[],
+  includeDevUsers: boolean,
+): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (candidate.entitlement_status !== "trial") continue;
+    if (candidate.is_dev && !includeDevUsers) continue;
+    if (!isEntitlementValid(candidate.entitlement_status, candidate.entitlement_expires_at)) continue;
+    if (getUserLocalDateTime(candidate.timezone).localHour !== 19) continue;
+    if (seen.has(candidate.user_id)) continue;
+    seen.add(candidate.user_id);
+    ids.push(candidate.user_id);
+  }
+  return ids;
+}
+
+/**
+ * Aggregated lesson counts for the trial copy. Returns null when the count
+ * cannot be trusted — callers then keep the legacy reminder instead of
+ * guessing "first workout".
+ */
+async function loadTrialProgress(
+  supabase: ReturnType<typeof createServiceClient>,
+  userIds: string[],
+  requestId: string,
+): Promise<Map<string, TrialLessonProgress> | null> {
+  const map = new Map<string, TrialLessonProgress>();
+  if (userIds.length === 0) return map;
+
+  for (const ids of chunk(userIds, IN_CHUNK_SIZE)) {
+    const { data, error } = await supabase.rpc("push_reminder_trial_progress", {
+      p_user_ids: ids,
+    });
+    if (error || data == null) {
+      console.error("[push-reminders] trial progress query failed", {
+        requestId,
+        message: error?.message ?? "empty response",
+      });
+      return null;
+    }
+
+    const parsed = z.array(TrialProgressRowSchema).safeParse(data);
+    if (!parsed.success) {
+      console.error("[push-reminders] trial progress response invalid", {
+        requestId,
+        message: parsed.error.issues[0]?.message ?? "invalid",
+      });
+      return null;
+    }
+
+    for (const row of parsed.data) {
+      map.set(row.user_id, {
+        count: row.lesson_count,
+        lastLocalDate: row.last_local_date,
+        nudgedBefore: row.nudged_before,
+      });
+    }
+    for (const id of ids) {
+      if (!map.has(id)) {
+        console.error("[push-reminders] trial progress missing user", { requestId, userId: id });
+        return null;
+      }
+    }
+  }
+
+  return map;
 }
 
 // ── Expo Push API ─────────────────────────────────────────────────────────────
@@ -436,13 +511,22 @@ Deno.serve(async (req) => {
     // remaining eligible users were NOT sent to this run — visible here and in
     // cron_run_log instead of a silent mid-batch function timeout.
     capped: false,
+    /** True when trial lesson counts could not be loaded. Those users got the legacy copy. */
+    trial_progress_failed: false,
     dry_run_would_send: [] as Array<{
       user_id: string;
       reminder_type: string;
       local_date: string;
       days: number;
+      body: string;
     }>,
   };
+
+  const trialWindowIds = trialUsersInEveningWindow(candidates, includeDevUsers);
+  const trialProgress = await loadTrialProgress(supabase, trialWindowIds, requestId);
+  if (trialWindowIds.length > 0 && !trialProgress) {
+    result.trial_progress_failed = true;
+  }
 
   for (const candidate of candidates) {
     if (!dryRun && result.sent >= limit) {
@@ -464,25 +548,47 @@ Deno.serve(async (req) => {
     // Compute user local time
     const { localDate, localHour } = getUserLocalDateTime(candidate.timezone);
 
-    // Resolve which reminder type applies (if any)
-    const resolved = resolveReminderType(candidate, localDate, localHour);
-    if (!resolved) {
-      if (localHour !== 19) {
-        result.skipped_out_of_window += 1;
-      } else {
-        result.skipped_wod_complete += 1;
+    // Trial users with notifications on get progress-specific copy, including
+    // a come-back line when today's lesson is already done. Paid subscribers
+    // stay on the legacy reminder and still get nothing after completing today.
+    let resolved: { type: ReminderType; days: number } | null = null;
+    let body = "";
+    let trialMeta: { lessonCount: number; body: string } | null = null;
+    if (candidate.entitlement_status === "trial" && localHour === 19 && trialProgress) {
+      const progress = trialProgress.get(candidate.user_id);
+      if (progress) {
+        const completedToday = trialCompletedToday(
+          progress.lastLocalDate,
+          candidate.last_activity_date,
+          candidate.last_wod_completion_local_date,
+          localDate,
+        );
+        const trialResolved = resolveTrialReminder(progress, localDate, completedToday);
+        if (trialResolved) {
+          resolved = trialResolved;
+          body = trialResolved.body;
+          trialMeta = { lessonCount: progress.count, body: trialResolved.body };
+        }
       }
-      continue;
+    }
+
+    if (!resolved) {
+      const legacy = resolveReminderType(candidate, localDate, localHour);
+      if (!legacy) {
+        if (localHour !== 19) {
+          result.skipped_out_of_window += 1;
+        } else {
+          result.skipped_wod_complete += 1;
+        }
+        continue;
+      }
+      resolved = legacy;
+      body = legacyReminderBody(legacy.type, legacy.days);
     }
 
     result.eligible += 1;
 
-    // Build notification copy
     const title = "Relentless";
-    const body =
-      resolved.type === "multi_day_miss"
-        ? `It's been ${resolved.days} days since your last workout. Pick up where you left off.`
-        : "Your daily workout is waiting.";
 
     if (dryRun) {
       result.dry_run_would_send.push({
@@ -490,8 +596,34 @@ Deno.serve(async (req) => {
         reminder_type: resolved.type,
         local_date: localDate,
         days: resolved.days,
+        body,
       });
       continue;
+    }
+
+    // Trial copy uses reminder_type trial_progress, while a 3+ lesson miss
+    // still uses the legacy type. Either can follow the other if a lesson is
+    // completed during the 7pm hour. One push per local day.
+    if (candidate.entitlement_status === "trial") {
+      const { data: alreadySent, error: alreadyErr } = await supabase
+        .from("push_notification_sends")
+        .select("id")
+        .eq("user_id", candidate.user_id)
+        .eq("local_date", localDate)
+        .limit(1);
+      if (alreadyErr) {
+        console.error("[push-reminders] Failed to check same-day send", {
+          requestId,
+          userId: candidate.user_id,
+          message: alreadyErr.message,
+        });
+        result.failed += 1;
+        continue;
+      }
+      if (alreadySent && alreadySent.length > 0) {
+        result.skipped_duplicate += 1;
+        continue;
+      }
     }
 
     // Claim the send slot (dedupe: unique on user_id, local_date, reminder_type)
@@ -503,7 +635,11 @@ Deno.serve(async (req) => {
         reminder_type: resolved.type,
         expo_push_token: candidate.expo_push_token,
         dry_run: false,
-        metadata: { request_id: requestId, days: resolved.days },
+        metadata: {
+          request_id: requestId,
+          days: resolved.days,
+          ...(trialMeta ? { lesson_count: trialMeta.lessonCount, body: trialMeta.body } : {}),
+        },
       })
       .select("id")
       .single();
@@ -562,6 +698,7 @@ Deno.serve(async (req) => {
         metadata: {
           request_id: requestId,
           days: resolved.days,
+          ...(trialMeta ? { lesson_count: trialMeta.lessonCount, body: trialMeta.body } : {}),
           error: pushResult.message,
           device_not_registered: pushResult.deviceNotRegistered,
         },
