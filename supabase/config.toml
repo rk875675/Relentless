@@ -437,6 +437,9 @@ verify_jwt = false
 [functions.replay-superwall-notifications]
 verify_jwt = false
 
+[functions.retention-emails]
+verify_jwt = false
+
 # [edge_runtime.secrets]
 # secret_key = "env(SECRET_VALUE)"
 
