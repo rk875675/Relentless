@@ -5,10 +5,10 @@
 
 /** Hosted privacy policy — always present in-app. */
 export const LEGAL_PRIVACY_POLICY_URL = new URL(
-  'https://relentlessmentaltoughness.com/privacy-policy/',
+  'https://relentlesstough.com/privacy-policy/',
 ).toString();
 
 /** Hosted terms of use — always present in-app. */
 export const LEGAL_TERMS_OF_USE_URL = new URL(
-  'https://relentlessmentaltoughness.com/terms-of-use/',
+  'https://relentlesstough.com/terms-of-use/',
 ).toString();

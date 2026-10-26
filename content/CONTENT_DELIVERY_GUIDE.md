@@ -61,7 +61,7 @@ Exact question for the user here.
 
 #### Exercise types
 
-These are **frameworks** for common exercises we have used. **Goal:** make it **interactive**. If you have a **new** exercise suggestion, describe it in detail and send it to **admin@relentlessmentaltoughness.com**.
+These are **frameworks** for common exercises we have used. **Goal:** make it **interactive**. If you have a **new** exercise suggestion, describe it in detail and send it to **admin@relentlesstough.com**.
 
 - **Breath circle** — Animated circle with haptics for the user to follow a specific breathing pattern. **IMPORTANT:** define the pattern for the user to follow (e.g. **box breathing** — 4s in, 4s hold, 4s out, 4s hold).  
 - **Flash cards** — Cards that highlight key phrases or questions so the user can fully understand. Works best when followed by a **text entry**.  
@@ -195,7 +195,7 @@ Repeat of §0 for coaches who start here:
 - **Journal prompt** (as an exercise *type* in §0) — The in-app “save to profile journal” pattern when we build that interaction. The **closing** **JOURNAL PROMPT** section of your script (§4) is where you write the **exact end-of-lesson question**; keep wording consistent with what you want saved or shown.  
 - **Other** — **Detailed** spec: flow, screen copy, haptics yes/no, entry required yes/no.
 
-**New ideas:** email **admin@relentlessmentaltoughness.com** with a full written spec.
+**New ideas:** email **admin@relentlesstough.com** with a full written spec.
 
 ---
 
