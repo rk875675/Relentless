@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   AppState,
   AppStateStatus,
@@ -27,11 +28,22 @@ import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
 import { apiFetch } from '@/lib/api';
 import { bustCache } from '@/lib/api-cache';
+import { takePrefetchedLessonDetail } from '@/lib/lesson-prefetch';
+import { registerForPushNotifications } from '@/lib/push-notifications';
+import { loadWorkoutSchedule, setWorkoutSchedule } from '@/lib/workout-schedule';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import { supabase } from '@/lib/supabase';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { ProgressRing } from '@/components/ProgressRing';
+import ConfettiBurst from '@/components/lesson/ConfettiBurst';
 import { setPendingGainDeltas } from '@/lib/pending-deltas';
-import { markLessonCompletedForReferral } from '@/lib/referral-popup-state';
+import {
+  markLessonCompletedForReferral,
+  markPackCompletedForReferral,
+} from '@/lib/referral-popup-state';
 import { colors, spacing } from '@/lib/theme';
 import { approxLessonMinutes } from '@/lib/approx-lesson-minutes';
-import { trackLessonViewed, trackLessonStarted, trackLessonCompleted, trackReflectionSaved, trackPartnerReferralCtaClicked, trackLessonAbandoned, trackExerciseBlockStarted, trackExerciseBlockCompleted, trackLessonBackgrounded, trackJournalPromptCompleted, trackStreakExtended, getTimeOfDayHour } from '@/lib/core-analytics';
+import { trackLessonViewed, trackLessonStarted, trackLessonCompleted, trackReflectionSaved, trackPartnerReferralCtaClicked, trackLessonAbandoned, trackExerciseBlockStarted, trackExerciseBlockCompleted, trackLessonBackgrounded, trackJournalPromptCompleted, trackStreakExtended, trackPushRemindersEnabled, trackPushPermissionDenied, getTimeOfDayHour } from '@/lib/core-analytics';
 import { incrementLessonsCompleted, maybeRequestAppStoreReview } from '@/lib/app-store-review-prompt';
 import { scheduleScrollFooterAboveKeyboard } from '@/lib/schedule-scroll-for-keyboard';
 import FormattedJournalBody from '@/components/FormattedJournalBody';
@@ -333,6 +345,57 @@ function isLastLessonOfPack(lesson: LessonDetail | null): boolean {
 
 const BASELINE_SCORE_VALUES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 
+type MacScoreSnapshot = Record<MacCategory, number>;
+
+/** Server evening nudge hour (push-reminders Edge Function); mirrors Home. */
+const SERVER_EVENING_NUDGE_HOUR = 19;
+
+function formatReminderTime(hour: number, minute: number): string {
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  return `${h12}:${minute.toString().padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+/** Same key Home uses for its reminders pre-prompt, so a user is asked once across both. */
+function pushPromptShownKey(userId: string): string {
+  return `relentless:push_prompt_shown:${userId}`;
+}
+
+const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
+
+const CONFETTI_COLORS = [...MAC_ORDER.map((cat) => MAC_COLORS[cat]), '#f59e0b'] as const;
+/** Rings render first, then the green gain grows in. */
+const RING_GAIN_DELAY_MS = 700;
+/** Replay button stays disabled for one full burst so taps can't stack. */
+const CONFETTI_REPLAY_COOLDOWN_MS = 2400;
+
+/**
+ * Last 7 local days ending today. Days in `activeDates` (from /streak) are lit,
+ * plus today; a freeze-covered miss stays dark. Without dates, the trailing
+ * `streak` days are lit.
+ */
+function streakWeekStrip(
+  streak: number,
+  activeDates: string[] | null,
+): { letter: string; lit: boolean; today: boolean }[] {
+  const today = new Date();
+  const active = activeDates ? new Set(activeDates) : null;
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (6 - i));
+    const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const lit = active ? i === 6 || active.has(ymd) : 6 - i < streak;
+    return { letter: WEEKDAY_LETTERS[d.getDay()], lit, today: i === 6 };
+  });
+}
+
+/** apiFetch errorCodes worth one journal retry: network, non-JSON gateway, server/limiter hiccups. */
+const JOURNAL_RETRYABLE_CODES = new Set([
+  'NETWORK_ERROR',
+  'SERVER_ERROR',
+  'INTERNAL_ERROR',
+  'SERVICE_UNAVAILABLE',
+  'RATE_LIMITED',
+]);
+
 // ---------------------------------------------------------------------------
 // Helper: fire a haptic at the specified intensity
 // ---------------------------------------------------------------------------
@@ -397,6 +460,25 @@ const WALL_DRIVE_BREATH_MODEL_SET = new Set(
 function getCircleBreathModelConfig(model: string | undefined): CircleBreathModelConfig | undefined {
   if (!model) return undefined;
   return CIRCLE_BREATH_MODEL_CONFIG[model];
+}
+
+/** Seconds shown before a breathing exercise's clock, haptics, and animation start. */
+const BREATH_PREP_SECONDS = 3;
+
+/**
+ * Every breathing exercise — current and future — gets the get-ready countdown.
+ * A new lesson pack inherits it with no content or loader flag when the block is
+ * `physiological_sigh`, a model registered in CIRCLE_BREATH_MODEL_CONFIG, or any
+ * `interactive_model` whose name contains "breath" (including flexible "breathing").
+ * A brand-new block type that is breath work needs one line added here.
+ */
+function isBreathingExerciseBlock(block: ContentBlock): boolean {
+  if (block.type === 'physiological_sigh') return true;
+  if (block.type !== 'timed_exercise') return false;
+  const model = block.interactive_model;
+  if (!model) return false;
+  if (getCircleBreathModelConfig(model)) return true;
+  return model.includes('breath');
 }
 
 /** Inhale = inhale + hold-in at full; Exhale = exhale + hold-out (matches bubble scalar regions). */
@@ -576,7 +658,9 @@ function blockWeightSeconds(block: ContentBlock): number {
 // ---------------------------------------------------------------------------
 
 export default function LessonPlayerScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, wod } = useLocalSearchParams<{ id: string; wod?: string }>();
+  /** Opened from Home's Workout of the Day card (not a repeat, library, or pack preview). */
+  const openedAsDailyWorkout = wod === '1';
   const router = useRouter();
   const insets = useSafeAreaInsets();
   useKeepAwake('lesson-player');
@@ -592,9 +676,39 @@ export default function LessonPlayerScreen() {
   const [journalExerciseContext, setJournalExerciseContext] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [doneDeltas, setDoneDeltas] = useState<Record<string, { amount: number; reason: string }> | null>(null);
+  /** Post-completion MAC scores from the server; null until the save returns. */
+  const [doneScores, setDoneScores] = useState<MacScoreSnapshot | null>(null);
+  /** Trophy shows immediately; Continue waits for the server to confirm the save. */
+  const [completionSaved, setCompletionSaved] = useState(false);
+  const [completionFailed, setCompletionFailed] = useState(false);
+  const [confettiKey, setConfettiKey] = useState(0);
+  const [confettiCoolingDown, setConfettiCoolingDown] = useState(false);
+  const confettiCooldownUntilRef = useRef(0);
+  const confettiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fireConfetti = useCallback(() => {
+    const now = Date.now();
+    if (now < confettiCooldownUntilRef.current) return false;
+    confettiCooldownUntilRef.current = now + CONFETTI_REPLAY_COOLDOWN_MS;
+    setConfettiKey((k) => k + 1);
+    setConfettiCoolingDown(true);
+    if (confettiTimerRef.current) clearTimeout(confettiTimerRef.current);
+    confettiTimerRef.current = setTimeout(() => {
+      confettiTimerRef.current = null;
+      setConfettiCoolingDown(false);
+    }, CONFETTI_REPLAY_COOLDOWN_MS);
+    return true;
+  }, []);
+  useEffect(() => () => {
+    if (confettiTimerRef.current) clearTimeout(confettiTimerRef.current);
+  }, []);
+  const [reminderOffer, setReminderOffer] = useState<'hidden' | 'offer' | 'busy' | 'on'>('hidden');
+  const [reminderPickerVisible, setReminderPickerVisible] = useState(false);
+  const [reminderTime, setReminderTime] = useState<Date>(() => new Date());
+  const [reminderTimeLabel, setReminderTimeLabel] = useState('');
   /** Journal POST in completeLesson() failed — surfaced as a non-blocking notice; never blocks completion. */
   const [journalSaveFailed, setJournalSaveFailed] = useState(false);
   const [streakCount, setStreakCount] = useState(0);
+  const [streakActiveDates, setStreakActiveDates] = useState<string[] | null>(null);
   const preStreakDateRef = useRef<string | null>(null);
   /** Pre-completion streak count; stays null when the snapshot read failed. */
   const preStreakCountRef = useRef<number | null>(null);
@@ -610,8 +724,67 @@ export default function LessonPlayerScreen() {
   } | null>(null);
   const [packFeedbackText, setPackFeedbackText] = useState('');
   const [packFeedbackSaving, setPackFeedbackSaving] = useState(false);
-  const [packFeedbackSaved, setPackFeedbackSaved] = useState(false);
   const [packFeedbackError, setPackFeedbackError] = useState('');
+  const packFeedbackTextRef = useRef('');
+  packFeedbackTextRef.current = packFeedbackText;
+  const packCompleteTitleRef = useRef<string | null>(null);
+  packCompleteTitleRef.current = packComplete?.title ?? null;
+  // idle -> saving -> done. A failed save returns to idle so Continue can retry.
+  // done means this screen already stored the message (or there was nothing to store)
+  // and a leave is in progress, so a second tap cannot skip the write or double-post.
+  const packFeedbackGateRef = useRef<'idle' | 'saving' | 'done'>('idle');
+  const packFeedbackFlightRef = useRef<Promise<boolean> | null>(null);
+  const packFeedbackLeaveOnceRef = useRef(false);
+
+  const commitPackFeedback = useCallback((afterSaved: () => void) => {
+    if (packFeedbackLeaveOnceRef.current) return;
+    if (packFeedbackGateRef.current === 'done') {
+      packFeedbackLeaveOnceRef.current = true;
+      afterSaved();
+      return;
+    }
+
+    let flight = packFeedbackFlightRef.current;
+    if (!flight) {
+      const message = packFeedbackTextRef.current.trim();
+      if (!message) {
+        packFeedbackGateRef.current = 'done';
+        packFeedbackLeaveOnceRef.current = true;
+        afterSaved();
+        return;
+      }
+      packFeedbackGateRef.current = 'saving';
+      setPackFeedbackError('');
+      setPackFeedbackSaving(true);
+      const title = packCompleteTitleRef.current?.trim() ?? '';
+      const program = title.slice(0, 200);
+      flight = (async () => {
+        const { error: fbErr } = await apiFetch('/program-feedback', {
+          method: 'POST',
+          body: {
+            message,
+            ...(program ? { program } : {}),
+          },
+        });
+        setPackFeedbackSaving(false);
+        packFeedbackFlightRef.current = null;
+        if (fbErr) {
+          packFeedbackGateRef.current = 'idle';
+          setPackFeedbackError(fbErr);
+          return false;
+        }
+        packFeedbackGateRef.current = 'done';
+        return true;
+      })();
+      packFeedbackFlightRef.current = flight;
+    }
+
+    void flight.then((ok) => {
+      if (!ok || packFeedbackLeaveOnceRef.current) return;
+      packFeedbackLeaveOnceRef.current = true;
+      afterSaved();
+    });
+  }, []);
   // Pack rating modal — first pack-complete only (server pack_completed).
   const [packRatingVisible, setPackRatingVisible] = useState(false);
   const [packRatingSelected, setPackRatingSelected] = useState<number | null>(null);
@@ -706,6 +879,14 @@ export default function LessonPlayerScreen() {
   const [boxCueIndex, setBoxCueIndex] = useState(0);
   const boxCueFade = useRef(new Animated.Value(0)).current;
   const lastBoxCueSecRef = useRef(-1);
+
+  // Get-ready countdown before breathing exercises. The exercise clock does not
+  // start until this clears. epoch distinguishes a new block from a tick.
+  const [breathPrep, setBreathPrep] = useState<{ count: number; epoch: number } | null>(null);
+  const breathPrepActiveRef = useRef(false);
+  const breathPrepEpochRef = useRef(0);
+  /** Block index whose breath clock is running. Null while the get-ready countdown is up. */
+  const breathClockArmedForRef = useRef<number | null>(null);
 
   // Text cue tracking — guards against conflicting animations and backward regression
   const lastCueRef = useRef('');
@@ -820,7 +1001,10 @@ export default function LessonPlayerScreen() {
       if (loadedLessonIdRef.current === id) return;
       let cancelled = false;
       (async () => {
-        const { data, error } = await apiFetch<LessonDetail>(`/lessons/${id}`);
+        const prefetched = await takePrefetchedLessonDetail<LessonDetail>(id);
+        const { data, error } = prefetched
+          ? { data: prefetched, error: null }
+          : await apiFetch<LessonDetail>(`/lessons/${id}`);
         if (cancelled) return;
         if (error || !data) {
           setErrorMsg(error ?? 'Failed to load lesson');
@@ -951,6 +1135,7 @@ export default function LessonPlayerScreen() {
   // after a successful completion. A new lesson screen mount = new ref = new
   // key, so different lessons / days naturally get different keys.
   const idempotencyKeyRef = useRef<string | null>(null);
+  const journalSavedRef = useRef(false);
 
   const completeLesson = useCallback(async () => {
     const currentLesson = lessonRef.current;
@@ -958,7 +1143,9 @@ export default function LessonPlayerScreen() {
     const priorPhase = phaseRef.current;
     completingRef.current = true;
     setSubmitting(true);
-    setPhase('completing');
+    setCompletionSaved(false);
+    setCompletionFailed(false);
+    setPhase('done');
     progressAnim.setValue(1);
 
     // Track reflection journal outcome if lesson has a reflection prompt
@@ -992,18 +1179,32 @@ export default function LessonPlayerScreen() {
     else if (answer) journalTail.push(answer);
     else if (prompt && exerciseParts.length === 0) journalTail.push(prompt);
     const parts = [...exerciseParts, ...journalTail].filter(Boolean);
-    if (parts.length > 0) {
-      const { error: journalErr } = await apiFetch('/journal', {
-        method: 'POST',
-        body: { body: parts.join('\n\n---\n\n'), lesson_id: currentLesson.id },
-      });
+    // A completion retry (Try again) must not post the same journal twice.
+    if (parts.length > 0 && !journalSavedRef.current) {
+      const journalBody = { body: parts.join('\n\n---\n\n'), lesson_id: currentLesson.id };
+      let journal = await apiFetch('/journal', { method: 'POST', body: journalBody });
+      // One retry, only for transient failures (network blip, gateway/5xx,
+      // limiter 503/429). Validation/auth/not-found errors won't fix themselves.
+      if (journal.error && JOURNAL_RETRYABLE_CODES.has(journal.errorCode ?? '')) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        journal = await apiFetch('/journal', { method: 'POST', body: journalBody });
+      }
       // Never block lesson completion on a journal save failure — just surface
       // a non-blocking notice on the completion screen.
-      if (journalErr) setJournalSaveFailed(true);
+      if (journal.error) setJournalSaveFailed(true);
+      else {
+        journalSavedRef.current = true;
+        setJournalSaveFailed(false);
+      }
     }
 
     const { data: completeData, error } = await apiFetch<{
-      progress?: { deltas?: Record<string, { amount: number; reason: string }> };
+      progress?: {
+        mindfulness_score?: number;
+        acceptance_score?: number;
+        commitment_score?: number;
+        deltas?: Record<string, { amount: number; reason: string }>;
+      };
       pack_completed?: boolean;
       pack_title?: string | null;
       pack_cover_image?: string | null;
@@ -1017,6 +1218,7 @@ export default function LessonPlayerScreen() {
       // Keep idempotencyKeyRef so a retry reuses the same key (server dedupes).
       setSubmitting(false);
       setErrorMsg(error);
+      setCompletionFailed(true);
       setPhase('error');
       progressAnim.setValue(0);
     } else {
@@ -1025,11 +1227,31 @@ export default function LessonPlayerScreen() {
         setPendingGainDeltas(completeData.progress.deltas as any);
         setDoneDeltas(completeData.progress.deltas);
       }
+      const p = completeData?.progress;
+      if (
+        typeof p?.mindfulness_score === 'number' &&
+        typeof p.acceptance_score === 'number' &&
+        typeof p.commitment_score === 'number'
+      ) {
+        setDoneScores({
+          mindfulness: p.mindfulness_score,
+          acceptance: p.acceptance_score,
+          commitment: p.commitment_score,
+        });
+      }
       if (completeData?.pack_completed) {
         setPackComplete({
           title: completeData.pack_title ?? null,
           coverImage: completeData.pack_cover_image ?? null,
         });
+        // Pack finish uses the pack-share popup, not the post-lesson one.
+        markPackCompletedForReferral({
+          title: completeData.pack_title ?? currentLesson.program_title ?? null,
+        });
+      } else {
+        // Lets Home tell a post-lesson return from a plain tab switch, since
+        // leaving a lesson is a bare router.back() with no params.
+        markLessonCompletedForReferral();
       }
       bustCache('/lessons/next', '/progress', '/streak');
       trackLessonCompleted({
@@ -1045,12 +1267,15 @@ export default function LessonPlayerScreen() {
           : null,
       });
       incrementLessonsCompleted();
-      // Lets Home tell a post-lesson return from a plain tab switch, since
-      // leaving a lesson is a bare router.back() with no params.
-      markLessonCompletedForReferral();
-      // Always trophy first. Last-lesson packs continue to pack_congrats,
-      // then first-time rating + feedback.
-      setPhase('done');
+      // The trophy is already up; the save confirming is the celebration beat.
+      // Last-lesson packs continue to pack_congrats, then first-time rating + feedback.
+      setSubmitting(false);
+      setCompletionSaved(true);
+      fireConfetti();
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setTimeout(() => {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+      }, 140);
     }
   }, []);
 
@@ -1078,9 +1303,12 @@ export default function LessonPlayerScreen() {
       leaveLessonAfterCelebration();
       return;
     }
-    const { data } = await apiFetch<{ current_streak: number }>('/streak');
+    const { data } = await apiFetch<{ current_streak: number; recent_active_dates?: string[] }>(
+      '/streak',
+    );
     const newCount = data?.current_streak ?? 1;
     setStreakCount(newCount);
+    setStreakActiveDates(Array.isArray(data?.recent_active_dates) ? data.recent_active_dates : null);
     const priorCount = preStreakCountRef.current;
     if (
       !streakExtendedFiredRef.current &&
@@ -1169,6 +1397,179 @@ export default function LessonPlayerScreen() {
     startBlock(nextIdx);
   }, [completeLesson, stopAllTimers, animateBlockCompletionAndReset]);
 
+  // Starts the timed-exercise clock, circle, and haptics. Breathing blocks call
+  // this only after the get-ready countdown so the first inhale is not immediate.
+  const beginTimedExerciseClock = useCallback((block: TimedExerciseBlock) => {
+    breathClockArmedForRef.current = blockIndexRef.current;
+    // For box_breathing, extend to the next complete 16s cycle boundary so
+    // the session always ends after the hold-post-exhale phase (not mid-breath).
+    const effectiveDuration = exerciseEffectiveDurationSeconds(block);
+
+    // Same instant for labels, haptics, and (for coffee/milk/whiskey) the breath circle — all wall-clock.
+    const exerciseWallClockStart = Date.now();
+    exerciseWallClockStartRef.current = exerciseWallClockStart;
+
+    const model = block.interactive_model;
+    const circleCfg = getCircleBreathModelConfig(model);
+    const timing = circleCfg?.timing;
+    const exerciseUsesWallDriveBreath = Boolean(circleCfg?.wallDrive);
+    const isPatternBreathing =
+      model === 'breathing' && Array.isArray(block.pattern) && (block.pattern?.length ?? 0) > 0;
+    if (isPatternBreathing && block.pattern) {
+      breathCircleAnim.setValue(0);
+      patternBreathRef.current = block.pattern;
+      const pat = block.pattern;
+      const pumpPattern = () => {
+        if (!patternBreathRef.current) return;
+        const w = Date.now() - exerciseWallClockStartRef.current;
+        breathCircleAnim.setValue(breathScalarFromPattern(w, pat));
+        if (w - lastBreathWallMsUiRef.current >= 32) {
+          lastBreathWallMsUiRef.current = w;
+          setExerciseWallMs(w);
+        }
+        if (!patternBreathRef.current) return;
+        circleBreathRafRef.current = requestAnimationFrame(pumpPattern);
+      };
+      circleBreathRafRef.current = requestAnimationFrame(pumpPattern);
+    }
+    if (timing) {
+      breathCircleAnim.setValue(0);
+      const [inhaleMs, holdInMs, exhaleMs, holdOutMs] = timing;
+      if (exerciseUsesWallDriveBreath) {
+        wallDrivenBreathTimingRef.current = [inhaleMs, holdInMs, exhaleMs, holdOutMs];
+        const pump = () => {
+          const spec = wallDrivenBreathTimingRef.current;
+          if (!spec) return;
+          const [i0, hi0, e0, ho0] = spec;
+          const w = Date.now() - exerciseWallClockStartRef.current;
+          breathCircleAnim.setValue(breathAnimScalarFromWallMs(w, i0, hi0, e0, ho0));
+          if (w - lastBreathWallMsUiRef.current >= 32) {
+            lastBreathWallMsUiRef.current = w;
+            setExerciseWallMs(w);
+          }
+          if (!wallDrivenBreathTimingRef.current) return;
+          circleBreathRafRef.current = requestAnimationFrame(pump);
+        };
+        circleBreathRafRef.current = requestAnimationFrame(pump);
+      } else {
+        const parts: Animated.CompositeAnimation[] = [
+          Animated.timing(breathCircleAnim, { toValue: 1, duration: inhaleMs, useNativeDriver: true }),
+        ];
+        if (holdInMs > 0) parts.push(Animated.delay(holdInMs));
+        parts.push(Animated.timing(breathCircleAnim, { toValue: 0, duration: exhaleMs, useNativeDriver: true }));
+        if (holdOutMs > 0) parts.push(Animated.delay(holdOutMs));
+        breathAnimRef.current = Animated.loop(Animated.sequence(parts));
+        breathAnimRef.current.start();
+      }
+    }
+
+    exerciseTimerRef.current = setInterval(() => {
+      const now = Date.now();
+      const wallMs = now - exerciseWallClockStartRef.current;
+      const secs = Math.floor(wallMs / 1000);
+      setExerciseElapsed(secs);
+      if (!exerciseUsesWallDriveBreath && !isPatternBreathing) {
+        setExerciseWallMs(wallMs);
+      }
+
+      // --- Haptics: flexible breathing (pattern[]) per-phase transitions ---
+      if (isPatternBreathing && block.pattern) {
+        const info = breathingPhaseAtMs(wallMs, block.pattern, block.rep_count ?? 1);
+        if (info.globalPhaseIndex !== lastPatternPhaseRef.current) {
+          lastPatternPhaseRef.current = info.globalPhaseIndex;
+          if (info.phase?.haptic) fireHaptic(info.phase.haptic);
+        }
+      }
+
+      // --- Haptics: box_breathing phase transitions (step-level) ---
+      if (block.interactive_model === 'box_breathing') {
+        const phaseIdx = Math.floor((secs % 16) / 4);
+        if (phaseIdx !== lastBoxPhaseRef.current) {
+          lastBoxPhaseRef.current = phaseIdx;
+          const step = block.steps[phaseIdx];
+          if (step?.haptic) fireHaptic(step.haptic);
+        }
+      }
+
+      // --- Haptics: repeating pattern (coffee / milk / whiskey breath) ---
+      if (block.haptic_pattern && secs !== lastHapticSecRef.current) {
+        const { cycle_seconds, cues } = block.haptic_pattern;
+        const cyclePos = secs % cycle_seconds;
+        for (const cue of cues) {
+          if (Math.floor(cue.at_offset_seconds) === cyclePos) {
+            lastHapticSecRef.current = secs;
+            fireHaptic(cue.intensity);
+            break;
+          }
+        }
+      }
+
+      // --- Step advancement (non-box-breathing) + step-level haptics ---
+      if (block.interactive_model !== 'box_breathing' && !isPatternBreathing) {
+        let cumulative = 0;
+        for (let i = 0; i < block.steps.length; i++) {
+          const prevCumulative = cumulative;
+          cumulative += block.steps[i].duration_seconds;
+          if (secs >= prevCumulative && secs < cumulative) {
+            const target = block.steps[i].text;
+            if (target !== lastCueRef.current) {
+              lastCueRef.current = target;
+              exerciseStepIndexRef.current = i;
+              setExerciseStepIndex(i);
+              // Step-level haptic (body_scan uses this; coffee/milk/whiskey use haptic_pattern)
+              if (block.steps[i].haptic) fireHaptic(block.steps[i].haptic!);
+              pulseBars();
+              Animated.parallel([
+                Animated.timing(textFade, { toValue: 0, duration: 120, useNativeDriver: true }),
+                Animated.timing(cardScale, { toValue: 0.96, duration: 120, useNativeDriver: true }),
+              ]).start(() => {
+                setOnScreenText(target);
+                Animated.parallel([
+                  Animated.timing(textFade, { toValue: 1, duration: 280, useNativeDriver: true }),
+                  Animated.spring(cardScale, { toValue: 1, friction: 6, tension: 100, useNativeDriver: true }),
+                ]).start();
+              });
+            }
+            break;
+          }
+        }
+      }
+
+      // --- Box breathing visual cues — cycle every 10 s ---
+      if ((block.interactive_model === 'box_breathing' || isPatternBreathing) && block.visual_cues?.length) {
+        const cueIdx = Math.min(Math.floor(secs / 10), block.visual_cues.length - 1);
+        if (cueIdx !== lastBoxCueSecRef.current) {
+          lastBoxCueSecRef.current = cueIdx;
+          setBoxCueIndex(cueIdx);
+          boxCueFade.setValue(0);
+          Animated.timing(boxCueFade, { toValue: 1, duration: 600, useNativeDriver: true }).start();
+        }
+      }
+
+      // Box breathing: only stop at the end of a complete 16s cycle so the
+      // session always concludes after the hold-post-exhale (never mid-breath).
+      const done = block.interactive_model === 'box_breathing'
+        ? secs >= effectiveDuration
+        : secs >= block.duration_seconds;
+
+      if (done) {
+        if (exerciseTimerRef.current) { clearInterval(exerciseTimerRef.current); exerciseTimerRef.current = null; }
+        wallDrivenBreathTimingRef.current = null;
+        patternBreathRef.current = null;
+        if (circleBreathRafRef.current != null) {
+          cancelAnimationFrame(circleBreathRafRef.current);
+          circleBreathRafRef.current = null;
+        }
+        if (breathAnimRef.current) { breathAnimRef.current.stop(); breathAnimRef.current = null; }
+        try { ambientPlayer.pause(); } catch { /* noop */ }
+        advanceBlock();
+      }
+    }, 250);
+  }, [ambientPlayer, advanceBlock, textFade, cardScale, breathCircleAnim, boxCueFade, pulseBars]);
+
+  const beginTimedExerciseClockRef = useRef(beginTimedExerciseClock);
+  beginTimedExerciseClockRef.current = beginTimedExerciseClock;
+
   // -----------------------------------------------------------------------
   // Block-based: start a specific block
   // -----------------------------------------------------------------------
@@ -1176,6 +1577,11 @@ export default function LessonPlayerScreen() {
     const currentBlocks = lessonRef.current?.content_blocks?.blocks ?? [];
     const block = currentBlocks[idx];
     if (!block) return;
+
+    if (!isBreathingExerciseBlock(block)) {
+      breathPrepActiveRef.current = false;
+      setBreathPrep(null);
+    }
 
     blockStartedAtMsRef.current = Date.now();
     trackExerciseBlockStarted({
@@ -1263,170 +1669,15 @@ export default function LessonPlayerScreen() {
         return;
       }
 
-      // For box_breathing, extend to the next complete 16s cycle boundary so
-      // the session always ends after the hold-post-exhale phase (not mid-breath).
-      const effectiveDuration = exerciseEffectiveDurationSeconds(block);
-
-      // Same instant for labels, haptics, and (for coffee/milk/whiskey) the breath circle — all wall-clock.
-      const exerciseWallClockStart = Date.now();
-      exerciseWallClockStartRef.current = exerciseWallClockStart;
-
-      const model = block.interactive_model;
-      const circleCfg = getCircleBreathModelConfig(model);
-      const timing = circleCfg?.timing;
-      const exerciseUsesWallDriveBreath = Boolean(circleCfg?.wallDrive);
-      const isPatternBreathing =
-        model === 'breathing' && Array.isArray(block.pattern) && (block.pattern?.length ?? 0) > 0;
-      if (isPatternBreathing && block.pattern) {
-        breathCircleAnim.setValue(0);
-        patternBreathRef.current = block.pattern;
-        const pat = block.pattern;
-        const pumpPattern = () => {
-          if (!patternBreathRef.current) return;
-          const w = Date.now() - exerciseWallClockStartRef.current;
-          breathCircleAnim.setValue(breathScalarFromPattern(w, pat));
-          if (w - lastBreathWallMsUiRef.current >= 32) {
-            lastBreathWallMsUiRef.current = w;
-            setExerciseWallMs(w);
-          }
-          if (!patternBreathRef.current) return;
-          circleBreathRafRef.current = requestAnimationFrame(pumpPattern);
-        };
-        circleBreathRafRef.current = requestAnimationFrame(pumpPattern);
-      }
-      if (timing) {
-        breathCircleAnim.setValue(0);
-        const [inhaleMs, holdInMs, exhaleMs, holdOutMs] = timing;
-        if (exerciseUsesWallDriveBreath) {
-          wallDrivenBreathTimingRef.current = [inhaleMs, holdInMs, exhaleMs, holdOutMs];
-          const pump = () => {
-            const spec = wallDrivenBreathTimingRef.current;
-            if (!spec) return;
-            const [i0, hi0, e0, ho0] = spec;
-            const w = Date.now() - exerciseWallClockStartRef.current;
-            breathCircleAnim.setValue(breathAnimScalarFromWallMs(w, i0, hi0, e0, ho0));
-            if (w - lastBreathWallMsUiRef.current >= 32) {
-              lastBreathWallMsUiRef.current = w;
-              setExerciseWallMs(w);
-            }
-            if (!wallDrivenBreathTimingRef.current) return;
-            circleBreathRafRef.current = requestAnimationFrame(pump);
-          };
-          circleBreathRafRef.current = requestAnimationFrame(pump);
-        } else {
-          const parts: Animated.CompositeAnimation[] = [
-            Animated.timing(breathCircleAnim, { toValue: 1, duration: inhaleMs, useNativeDriver: true }),
-          ];
-          if (holdInMs > 0) parts.push(Animated.delay(holdInMs));
-          parts.push(Animated.timing(breathCircleAnim, { toValue: 0, duration: exhaleMs, useNativeDriver: true }));
-          if (holdOutMs > 0) parts.push(Animated.delay(holdOutMs));
-          breathAnimRef.current = Animated.loop(Animated.sequence(parts));
-          breathAnimRef.current.start();
-        }
+      if (isBreathingExerciseBlock(block)) {
+        breathClockArmedForRef.current = null;
+        breathPrepEpochRef.current += 1;
+        breathPrepActiveRef.current = true;
+        setBreathPrep({ count: BREATH_PREP_SECONDS, epoch: breathPrepEpochRef.current });
+        return;
       }
 
-      exerciseTimerRef.current = setInterval(() => {
-        const now = Date.now();
-        const wallMs = now - exerciseWallClockStartRef.current;
-        const secs = Math.floor(wallMs / 1000);
-        setExerciseElapsed(secs);
-        if (!exerciseUsesWallDriveBreath && !isPatternBreathing) {
-          setExerciseWallMs(wallMs);
-        }
-
-        // --- Haptics: flexible breathing (pattern[]) per-phase transitions ---
-        if (isPatternBreathing && block.pattern) {
-          const info = breathingPhaseAtMs(wallMs, block.pattern, block.rep_count ?? 1);
-          if (info.globalPhaseIndex !== lastPatternPhaseRef.current) {
-            lastPatternPhaseRef.current = info.globalPhaseIndex;
-            if (info.phase?.haptic) fireHaptic(info.phase.haptic);
-          }
-        }
-
-        // --- Haptics: box_breathing phase transitions (step-level) ---
-        if (block.interactive_model === 'box_breathing') {
-          const phaseIdx = Math.floor((secs % 16) / 4);
-          if (phaseIdx !== lastBoxPhaseRef.current) {
-            lastBoxPhaseRef.current = phaseIdx;
-            const step = block.steps[phaseIdx];
-            if (step?.haptic) fireHaptic(step.haptic);
-          }
-        }
-
-        // --- Haptics: repeating pattern (coffee / milk / whiskey breath) ---
-        if (block.haptic_pattern && secs !== lastHapticSecRef.current) {
-          const { cycle_seconds, cues } = block.haptic_pattern;
-          const cyclePos = secs % cycle_seconds;
-          for (const cue of cues) {
-            if (Math.floor(cue.at_offset_seconds) === cyclePos) {
-              lastHapticSecRef.current = secs;
-              fireHaptic(cue.intensity);
-              break;
-            }
-          }
-        }
-
-        // --- Step advancement (non-box-breathing) + step-level haptics ---
-        if (block.interactive_model !== 'box_breathing' && !isPatternBreathing) {
-          let cumulative = 0;
-          for (let i = 0; i < block.steps.length; i++) {
-            const prevCumulative = cumulative;
-            cumulative += block.steps[i].duration_seconds;
-            if (secs >= prevCumulative && secs < cumulative) {
-              const target = block.steps[i].text;
-              if (target !== lastCueRef.current) {
-                lastCueRef.current = target;
-                exerciseStepIndexRef.current = i;
-                setExerciseStepIndex(i);
-                // Step-level haptic (body_scan uses this; coffee/milk/whiskey use haptic_pattern)
-                if (block.steps[i].haptic) fireHaptic(block.steps[i].haptic!);
-                pulseBars();
-                Animated.parallel([
-                  Animated.timing(textFade, { toValue: 0, duration: 120, useNativeDriver: true }),
-                  Animated.timing(cardScale, { toValue: 0.96, duration: 120, useNativeDriver: true }),
-                ]).start(() => {
-                  setOnScreenText(target);
-                  Animated.parallel([
-                    Animated.timing(textFade, { toValue: 1, duration: 280, useNativeDriver: true }),
-                    Animated.spring(cardScale, { toValue: 1, friction: 6, tension: 100, useNativeDriver: true }),
-                  ]).start();
-                });
-              }
-              break;
-            }
-          }
-        }
-
-        // --- Box breathing visual cues — cycle every 10 s ---
-        if ((block.interactive_model === 'box_breathing' || isPatternBreathing) && block.visual_cues?.length) {
-          const cueIdx = Math.min(Math.floor(secs / 10), block.visual_cues.length - 1);
-          if (cueIdx !== lastBoxCueSecRef.current) {
-            lastBoxCueSecRef.current = cueIdx;
-            setBoxCueIndex(cueIdx);
-            boxCueFade.setValue(0);
-            Animated.timing(boxCueFade, { toValue: 1, duration: 600, useNativeDriver: true }).start();
-          }
-        }
-
-        // Box breathing: only stop at the end of a complete 16s cycle so the
-        // session always concludes after the hold-post-exhale (never mid-breath).
-        const done = block.interactive_model === 'box_breathing'
-          ? secs >= effectiveDuration
-          : secs >= block.duration_seconds;
-
-        if (done) {
-          if (exerciseTimerRef.current) { clearInterval(exerciseTimerRef.current); exerciseTimerRef.current = null; }
-          wallDrivenBreathTimingRef.current = null;
-          patternBreathRef.current = null;
-          if (circleBreathRafRef.current != null) {
-            cancelAnimationFrame(circleBreathRafRef.current);
-            circleBreathRafRef.current = null;
-          }
-          if (breathAnimRef.current) { breathAnimRef.current.stop(); breathAnimRef.current = null; }
-          try { ambientPlayer.pause(); } catch { /* noop */ }
-          advanceBlock();
-        }
-      }, 250);
+      beginTimedExerciseClock(block);
     } else if (block.type === 'flash_cards') {
       setFlashCardIndex(0);
       setFlashCardFlipped(false);
@@ -1471,11 +1722,42 @@ export default function LessonPlayerScreen() {
             ambientPlayer.seekTo(0).then(() => ambientPlayer.play()).catch(() => {});
           }
         } catch { /* noop */ }
+      } else {
+        breathClockArmedForRef.current = null;
+        breathPrepEpochRef.current += 1;
+        breathPrepActiveRef.current = true;
+        setBreathPrep({ count: BREATH_PREP_SECONDS, epoch: breathPrepEpochRef.current });
       }
     } else {
       advanceBlock();
     }
-  }, [player, ambientPlayer, advanceBlock, textFade, pulseBars]);
+  }, [player, ambientPlayer, advanceBlock, textFade, pulseBars, beginTimedExerciseClock]);
+
+  // 3-2-1 before breathing exercises. Pauses with the lesson; the breath clock
+  // starts only when the count finishes.
+  useEffect(() => {
+    if (!breathPrep || phase !== 'playing') return;
+    const epoch = breathPrep.epoch;
+    const count = breathPrep.count;
+    fireHaptic('light');
+    const t = setTimeout(() => {
+      if (!sessionActive.current || phaseRef.current !== 'playing') return;
+      if (breathPrepEpochRef.current !== epoch) return;
+      if (count <= 1) {
+        breathPrepActiveRef.current = false;
+        breathClockArmedForRef.current = blockIndexRef.current;
+        setBreathPrep(null);
+        const blocksNow = lessonRef.current?.content_blocks?.blocks ?? [];
+        const live = blocksNow[blockIndexRef.current];
+        if (live?.type === 'timed_exercise' && isBreathingExerciseBlock(live)) {
+          beginTimedExerciseClockRef.current(live);
+        }
+      } else {
+        setBreathPrep({ count: count - 1, epoch });
+      }
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [breathPrep, phase]);
 
   // -----------------------------------------------------------------------
   // Audio: auto-play when loaded (and recover if slow load started fallback)
@@ -1760,7 +2042,8 @@ export default function LessonPlayerScreen() {
         if (!ambientPlayer.playing) void ambientPlayer.play();
       } catch { /* noop */ }
 
-      if (isTextStepExercise(block)) {
+      // Get-ready countdown has not started the breath clock yet.
+      if (isTextStepExercise(block) || breathPrepActiveRef.current) {
         return;
       }
 
@@ -1925,6 +2208,9 @@ export default function LessonPlayerScreen() {
   const endPlaybackSession = useCallback(() => {
     backgroundPauseBeganMsRef.current = null;
     sessionActive.current = false;
+    breathPrepActiveRef.current = false;
+    breathClockArmedForRef.current = null;
+    setBreathPrep(null);
     voiceoverStartPending.current = false;
     stopAllTimers();
     try { player.pause(); } catch { /* noop */ }
@@ -1982,6 +2268,9 @@ export default function LessonPlayerScreen() {
   // -----------------------------------------------------------------------
   const handleRestart = () => {
     backgroundPauseBeganMsRef.current = null;
+    breathPrepActiveRef.current = false;
+    breathClockArmedForRef.current = null;
+    setBreathPrep(null);
     legacyFlatTimerAnchorMsRef.current = null;
     voiceoverStartPending.current = false;
     audioFallbackActive.current = false;
@@ -2044,6 +2333,12 @@ export default function LessonPlayerScreen() {
   };
 
   const currentBlock = hasBlocks ? blocks[blockIndex] : null;
+  // True from the moment a breathing block is current until its clock starts,
+  // including the frame before startBlock runs.
+  const breathWaiting =
+    !!currentBlock &&
+    isBreathingExerciseBlock(currentBlock) &&
+    breathClockArmedForRef.current !== blockIndex;
   const isVoiceoverBlock = currentBlock?.type === 'voiceover';
   const isExerciseBlock = currentBlock?.type === 'timed_exercise';
   const isFlashCardsBlock = currentBlock?.type === 'flash_cards';
@@ -2211,6 +2506,15 @@ export default function LessonPlayerScreen() {
     });
     return () => sub.remove();
   }, [lesson, showPlayingChrome, exitLibraryInPlayer]);
+
+  useEffect(() => {
+    if (phase !== 'pack_complete') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      commitPackFeedback(() => router.back());
+      return true;
+    });
+    return () => sub.remove();
+  }, [phase, commitPackFeedback, router]);
 
   const hasLegacyVoiceover = !hasBlocks && Boolean(lesson?.voiceover_url);
   const legacyAudioElapsed = Math.floor(audioStatus.currentTime);
@@ -2412,6 +2716,75 @@ export default function LessonPlayerScreen() {
     ]).start();
   }, [phase, streakAnim1, streakAnim2, streakScale]);
 
+  // Offer only to users with no daily reminder yet who haven't answered the
+  // reminders ask (shared with Home). Local reads only, so it shows instantly.
+  useEffect(() => {
+    if (phase !== 'streak') return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const userId = sessionData.session?.user?.id;
+        if (!userId) return;
+        const [asked, schedule] = await Promise.all([
+          AsyncStorage.getItem(pushPromptShownKey(userId)),
+          loadWorkoutSchedule(),
+        ]);
+        if (cancelled || asked || schedule) return;
+        setReminderOffer('offer');
+      } catch {
+        // Optional offer; never block the streak screen.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [phase]);
+
+  const openStreakReminderPicker = useCallback(() => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const d = new Date();
+    d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15, 0, 0);
+    setReminderTime(d);
+    setReminderPickerVisible(true);
+  }, []);
+
+  const saveStreakReminder = useCallback(async () => {
+    const hour = reminderTime.getHours();
+    const minute = reminderTime.getMinutes();
+    setReminderPickerVisible(false);
+    setReminderOffer('busy');
+    // Asks for notification permission here, after the time is chosen.
+    const res = await setWorkoutSchedule(hour, minute);
+    if (res.ok) {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const userId = sessionData.session?.user?.id;
+        if (userId) await AsyncStorage.setItem(pushPromptShownKey(userId), 'true');
+      } catch { /* the reminder itself is already scheduled */ }
+      // Same rule as Home's Schedule: skip the server evening nudge's hour so
+      // the two reminders never land together. Fire-and-forget.
+      if (hour !== SERVER_EVENING_NUDGE_HOUR) void registerForPushNotifications();
+      trackPushRemindersEnabled({ source: 'streak_screen' });
+      setReminderTimeLabel(formatReminderTime(hour, minute));
+      setReminderOffer('on');
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      return;
+    }
+    setReminderOffer('offer');
+    if (res.reason === 'permission_denied') {
+      trackPushPermissionDenied({ source: 'streak_screen' });
+      Alert.alert(
+        'Notifications are off',
+        'Turn on notifications for Relentless in Settings to get your daily reminder.',
+        [
+          { text: 'Not now', style: 'cancel' },
+          { text: 'Open Settings', onPress: () => void Linking.openSettings() },
+        ],
+      );
+    } else {
+      Alert.alert('Could not set reminder', res.message ?? 'Please try again.');
+    }
+  }, [reminderTime]);
+
   const progressBarWidth = progressAnim.interpolate({
     inputRange: [0, 1],
     outputRange: ['0%', '100%'],
@@ -2495,12 +2868,21 @@ export default function LessonPlayerScreen() {
   // -----------------------------------------------------------------------
   return (
     <>
-      <Stack.Screen options={{ headerShown: false, gestureEnabled: !showPlayingChrome }} />
+      <Stack.Screen
+        options={{
+          headerShown: false,
+          gestureEnabled: !showPlayingChrome && phase !== 'pack_complete',
+        }}
+      />
       <SafeAreaView style={styles.container}>
         <View style={styles.topBar}>
           {showTopBarLeftClose ? (
             <TouchableOpacity
               onPress={() => {
+                if (phase === 'pack_complete') {
+                  commitPackFeedback(() => router.back());
+                  return;
+                }
                 if (lessonIsLibrary && showPlayingChrome) {
                   exitLibraryInPlayer();
                 } else {
@@ -2570,6 +2952,11 @@ export default function LessonPlayerScreen() {
           <View style={styles.centered}>
             <Ionicons name="alert-circle-outline" size={48} color={colors.error} />
             <Text style={styles.errorText}>{errorMsg}</Text>
+            {completionFailed && (
+              <TouchableOpacity style={styles.primaryBtn} onPress={() => void completeLesson()}>
+                <Text style={styles.primaryBtnText}>Try again</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity style={styles.secondaryBtn} onPress={() => router.back()}>
               <Text style={styles.secondaryBtnText}>Go back</Text>
             </TouchableOpacity>
@@ -2638,7 +3025,7 @@ export default function LessonPlayerScreen() {
                     )}
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.coachAboutLabel}>About your coach:</Text>
+                    <Text style={styles.coachAboutLabel}>Your coach</Text>
                     <Text style={styles.coachName}>
                       {lesson.coach.name}
                     </Text>
@@ -2735,8 +3122,31 @@ export default function LessonPlayerScreen() {
           </View>
         )}
 
+        {/* Get-ready countdown — breathing exercises only. The clock starts when it hits 0. */}
+        {showPlayingChrome && lesson && breathWaiting && (
+          <View style={styles.centered}>
+            <Text style={[styles.exercisePhaseLabel, styles.breathPrepLabel, { color: progressBarColor }]}>
+              Get ready
+            </Text>
+            <Text style={[styles.breathPrepCount, { color: progressBarColor }]}>
+              {breathPrep?.count ?? BREATH_PREP_SECONDS}
+            </Text>
+            <Text style={styles.breathPrepHint}>Breathing exercise starting soon.</Text>
+            {currentBlock?.type === 'timed_exercise' && (
+              <View style={styles.progressBarTrack}>
+                <Animated.View
+                  style={[
+                    styles.progressBarFill,
+                    { width: progressBarWidth, backgroundColor: progressBarColor },
+                  ]}
+                />
+              </View>
+            )}
+          </View>
+        )}
+
         {/* Block-mode: timed exercise */}
-        {showPlayingChrome && lesson && hasBlocks && isExerciseBlock && (() => {
+        {showPlayingChrome && lesson && hasBlocks && isExerciseBlock && !breathWaiting && (() => {
           const exBlock = currentBlock as TimedExerciseBlock;
 
           // Shared interpolation for the breath circle (used by multiple models)
@@ -3638,6 +4048,7 @@ export default function LessonPlayerScreen() {
             );
           }
           if (block.type === 'physiological_sigh') {
+            if (breathWaiting) return null;
             return (
               <PhysiologicalSighExercise
                 key={blockIndex}
@@ -3912,6 +4323,14 @@ export default function LessonPlayerScreen() {
             <Animated.View style={{ opacity: doneAnim2, alignItems: 'center' as const }}>
               <Text style={styles.doneTitle}>Workout Complete</Text>
               <Text style={styles.doneSub}>{lesson.title}</Text>
+              {lesson.program_id &&
+              typeof lesson.program_day === 'number' &&
+              typeof lesson.program_total_days === 'number' &&
+              lesson.program_total_days > 0 ? (
+                <Text style={styles.doneProgramDay}>
+                  Day {lesson.program_day} of {lesson.program_total_days} complete
+                </Text>
+              ) : null}
               {journalSaveFailed && (
                 <Text style={styles.journalSaveNotice}>
                   Your journal entry couldn't be saved, but your workout is recorded.
@@ -3919,7 +4338,25 @@ export default function LessonPlayerScreen() {
               )}
             </Animated.View>
 
-            {doneDeltas && Object.keys(doneDeltas).length > 0 && (
+            {doneScores ? (
+              <Animated.View style={[styles.doneRingsRow, { opacity: doneAnim3 }]}>
+                {MAC_ORDER.map((cat) => {
+                  const delta = doneDeltas?.[cat];
+                  const after = doneScores[cat];
+                  const base = delta && delta.amount > 0 ? after - delta.amount : after;
+                  return (
+                    <ProgressRing
+                      key={cat}
+                      percentage={Math.max(0, base)}
+                      label={cat.charAt(0).toUpperCase() + cat.slice(1)}
+                      delta={delta && delta.amount > 0 ? delta : null}
+                      ringColor={MAC_COLORS[cat]}
+                      deltaDelayMs={RING_GAIN_DELAY_MS}
+                    />
+                  );
+                })}
+              </Animated.View>
+            ) : doneDeltas && Object.keys(doneDeltas).length > 0 && (
               <Animated.View style={[styles.doneDeltaRow, { opacity: doneAnim3 }]}>
                 {Object.entries(doneDeltas).map(([cat, d]) => (
                   <View key={cat} style={styles.doneDeltaBadge}>
@@ -3944,12 +4381,29 @@ export default function LessonPlayerScreen() {
 
             <Animated.View style={{ opacity: doneAnim4, marginTop: spacing.sm }}>
               <TouchableOpacity
-                style={styles.primaryBtn}
+                style={[styles.primaryBtn, !completionSaved && styles.primaryBtnDisabled]}
                 onPress={continueFromTrophy}
+                disabled={!completionSaved}
               >
-                <Text style={styles.primaryBtnText}>Continue</Text>
+                <Text style={styles.primaryBtnText}>{completionSaved ? 'Continue' : 'Saving…'}</Text>
               </TouchableOpacity>
+              {completionSaved ? (
+                <TouchableOpacity
+                  style={[styles.confettiReplayBtn, confettiCoolingDown && { opacity: 0.2 }]}
+                  onPress={() => {
+                    if (fireConfetti()) {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                    }
+                  }}
+                  disabled={confettiCoolingDown}
+                  hitSlop={10}
+                  accessibilityLabel="Throw confetti again"
+                >
+                  <MaterialCommunityIcons name="party-popper" size={20} color={colors.textMuted} />
+                </TouchableOpacity>
+              ) : null}
             </Animated.View>
+            <ConfettiBurst burstKey={confettiKey} colors={CONFETTI_COLORS} />
           </View>
         )}
 
@@ -4039,17 +4493,90 @@ export default function LessonPlayerScreen() {
               </Text>
             </Animated.View>
             <Animated.View style={{ opacity: streakAnim2, alignItems: 'center' as const, marginTop: spacing.lg }}>
-              <Text style={styles.streakSub}>
-                {streakCount <= 1
-                  ? "Great start. Come back tomorrow to keep it going."
-                  : `You've shown up ${streakCount} days in a row. Keep building.`}
-              </Text>
+              <View style={styles.streakWeekRow}>
+                {streakWeekStrip(streakCount, streakActiveDates).map((d, i) => (
+                  <View key={i} style={styles.streakWeekDay}>
+                    <View
+                      style={[
+                        styles.streakWeekDot,
+                        d.lit && styles.streakWeekDotLit,
+                        d.today && styles.streakWeekDotToday,
+                      ]}
+                    >
+                      {d.lit ? <Ionicons name="flame" size={14} color="#1A1A1B" /> : null}
+                    </View>
+                    <Text style={[styles.streakWeekLetter, d.today && styles.streakWeekLetterToday]}>
+                      {d.letter}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+              {openedAsDailyWorkout &&
+              lesson?.program_id &&
+              typeof lesson.program_day === 'number' &&
+              typeof lesson.program_total_days === 'number' &&
+              lesson.program_day < lesson.program_total_days ? (
+                <Text style={styles.streakUpNext}>
+                  Up next: Day {lesson.program_day + 1} of {lesson.program_total_days}
+                </Text>
+              ) : null}
+              {reminderOffer === 'on' ? (
+                <Text style={styles.streakReminderOn}>
+                  {reminderTimeLabel ? `Reminder set for ${reminderTimeLabel}. See you tomorrow.` : 'Reminder set. See you tomorrow.'}
+                </Text>
+              ) : reminderOffer !== 'hidden' ? (
+                <TouchableOpacity
+                  style={[styles.streakReminderBtn, reminderOffer === 'busy' && { opacity: 0.6 }]}
+                  onPress={openStreakReminderPicker}
+                  disabled={reminderOffer === 'busy'}
+                >
+                  <Ionicons name="notifications-outline" size={16} color={colors.accentLight} />
+                  <Text style={styles.streakReminderBtnText}>
+                    {reminderOffer === 'busy' ? 'Setting up…' : 'Remind me tomorrow'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
               <TouchableOpacity
                 style={[styles.primaryBtn, { marginTop: spacing.xl }]}
                 onPress={leaveLessonAfterCelebration}
               >
                 <Text style={styles.primaryBtnText}>Done</Text>
               </TouchableOpacity>
+              {reminderPickerVisible && (
+                <Modal visible transparent animationType="fade" onRequestClose={() => setReminderPickerVisible(false)}>
+                  <View style={styles.reminderOverlay}>
+                    <TouchableOpacity
+                      style={StyleSheet.absoluteFill}
+                      activeOpacity={1}
+                      onPress={() => setReminderPickerVisible(false)}
+                      accessibilityLabel="Close reminder picker"
+                    />
+                    <View style={[styles.reminderSheet, { paddingBottom: 36 + insets.bottom }]}>
+                      <Text style={styles.reminderTitle}>When should we remind you?</Text>
+                      <Text style={styles.reminderBody}>
+                        Pick a time and we{"'"}ll nudge you each day to keep your streak going.
+                      </Text>
+                      <View style={styles.reminderPickerWrap}>
+                        <DateTimePicker
+                          value={reminderTime}
+                          mode="time"
+                          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                          textColor={colors.textPrimary}
+                          onChange={(_event: unknown, selected?: Date) => {
+                            if (selected) setReminderTime(selected);
+                          }}
+                        />
+                      </View>
+                      <TouchableOpacity style={styles.primaryBtn} onPress={() => void saveStreakReminder()}>
+                        <Text style={styles.primaryBtnText}>Set reminder</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={styles.secondaryBtn} onPress={() => setReminderPickerVisible(false)}>
+                        <Text style={styles.secondaryBtnText}>Cancel</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </Modal>
+              )}
             </Animated.View>
           </View>
         )}
@@ -4092,90 +4619,58 @@ export default function LessonPlayerScreen() {
                   : 'You finished the program'}
               </Text>
 
-              {packFeedbackSaved ? (
-                <View style={styles.packThanksRow}>
-                  <Ionicons name="checkmark-circle" size={18} color={colors.success} />
-                  <Text style={styles.packThanksText}>Thanks — we got your feedback.</Text>
-                </View>
-              ) : (
-                <View style={styles.packFeedbackBlock}>
-                  <Text style={styles.packFeedbackLabel}>WE'D LOVE YOUR FEEDBACK</Text>
-                  <TextInput
-                    style={[styles.journalInput, styles.packFeedbackInput]}
-                    placeholder={
-                      packComplete?.title
-                        ? `What did you think of ${packComplete.title}?`
-                        : 'What did you think of this program?'
-                    }
-                    placeholderTextColor={colors.textMuted}
-                    value={packFeedbackText}
-                    onChangeText={(t) => {
-                      setPackFeedbackText(t);
-                      if (packFeedbackError) setPackFeedbackError('');
-                    }}
-                    multiline
-                    scrollEnabled={false}
-                    editable={!packFeedbackSaving}
-                    maxLength={2000}
-                    onFocus={() =>
-                      scheduleScrollFooterAboveKeyboard(
-                        lessonJournalScrollRef,
-                        lessonJournalFooterRef,
-                        lessonJournalScrollYRef,
-                      )
-                    }
-                    onContentSizeChange={() =>
-                      scheduleScrollFooterAboveKeyboard(
-                        lessonJournalScrollRef,
-                        lessonJournalFooterRef,
-                        lessonJournalScrollYRef,
-                      )
-                    }
-                  />
-                  {packFeedbackError ? (
-                    <Text style={styles.packFeedbackErrorText}>{packFeedbackError}</Text>
-                  ) : null}
-                  <View ref={lessonJournalFooterRef} collapsable={false}>
-                  <TouchableOpacity
-                    style={[
-                      styles.packSendBtn,
-                      (!packFeedbackText.trim() || packFeedbackSaving) && { opacity: 0.5 },
-                    ]}
-                    disabled={!packFeedbackText.trim() || packFeedbackSaving}
-                    onPress={async () => {
-                      const message = packFeedbackText.trim();
-                      if (!message || packFeedbackSaving) return;
-                      setPackFeedbackError('');
-                      setPackFeedbackSaving(true);
-                      const { error: fbErr } = await apiFetch('/program-feedback', {
-                        method: 'POST',
-                        body: {
-                          message,
-                          ...(packComplete?.title ? { program: packComplete.title } : {}),
-                        },
-                      });
-                      setPackFeedbackSaving(false);
-                      if (fbErr) {
-                        setPackFeedbackError(fbErr);
-                        return;
-                      }
-                      setPackFeedbackSaved(true);
-                    }}
-                  >
-                    <Text style={styles.packSendBtnText}>
-                      {packFeedbackSaving ? 'Sending...' : 'Send feedback'}
-                    </Text>
-                  </TouchableOpacity>
-                  </View>
-                </View>
-              )}
+              <View style={styles.packFeedbackBlock}>
+                <Text style={styles.packFeedbackLabel}>WE'D LOVE YOUR FEEDBACK</Text>
+                <TextInput
+                  style={[styles.journalInput, styles.packFeedbackInput]}
+                  placeholder={
+                    packComplete?.title
+                      ? `What did you think of ${packComplete.title}?`
+                      : 'What did you think of this program?'
+                  }
+                  placeholderTextColor={colors.textMuted}
+                  value={packFeedbackText}
+                  onChangeText={(t) => {
+                    setPackFeedbackText(t);
+                    if (packFeedbackError) setPackFeedbackError('');
+                  }}
+                  multiline
+                  scrollEnabled={false}
+                  editable={!packFeedbackSaving}
+                  maxLength={2000}
+                  onFocus={() =>
+                    scheduleScrollFooterAboveKeyboard(
+                      lessonJournalScrollRef,
+                      lessonJournalFooterRef,
+                      lessonJournalScrollYRef,
+                    )
+                  }
+                  onContentSizeChange={() =>
+                    scheduleScrollFooterAboveKeyboard(
+                      lessonJournalScrollRef,
+                      lessonJournalFooterRef,
+                      lessonJournalScrollYRef,
+                    )
+                  }
+                />
+                {packFeedbackError ? (
+                  <Text style={styles.packFeedbackErrorText}>{packFeedbackError}</Text>
+                ) : null}
+              </View>
 
-              <View style={{ width: '100%', marginTop: spacing.lg }}>
+              <View
+                ref={lessonJournalFooterRef}
+                collapsable={false}
+                style={{ width: '100%', marginTop: spacing.lg }}
+              >
                 <TouchableOpacity
-                  style={styles.primaryBtn}
-                  onPress={() => void continueAfterCelebration()}
+                  style={[styles.primaryBtn, packFeedbackSaving && { opacity: 0.5 }]}
+                  disabled={packFeedbackSaving}
+                  onPress={() => commitPackFeedback(() => { void continueAfterCelebration(); })}
                 >
-                  <Text style={styles.primaryBtnText}>Continue</Text>
+                  <Text style={styles.primaryBtnText}>
+                    {packFeedbackSaving ? 'Sending...' : 'Continue'}
+                  </Text>
                 </TouchableOpacity>
               </View>
             </ScrollView>
@@ -4718,6 +5213,27 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
     marginBottom: spacing.lg,
   },
+  doneProgramDay: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.accentLight,
+    letterSpacing: 0.4,
+    textAlign: 'center' as const,
+    marginTop: -spacing.sm,
+    marginBottom: spacing.lg,
+  },
+  confettiReplayBtn: {
+    alignSelf: 'center' as const,
+    marginTop: spacing.lg,
+    padding: 8,
+    opacity: 0.45,
+  },
+  doneRingsRow: {
+    flexDirection: 'row' as const,
+    justifyContent: 'center' as const,
+    gap: 28,
+    marginBottom: spacing.lg,
+  },
   journalSaveNotice: {
     fontSize: 12,
     color: colors.textSecondary,
@@ -4873,29 +5389,6 @@ const styles = StyleSheet.create({
     color: colors.error,
     fontSize: 13,
     marginBottom: spacing.sm,
-  },
-  packSendBtn: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 12,
-    paddingVertical: 12,
-    alignItems: 'center' as const,
-  },
-  packSendBtnText: {
-    color: colors.textPrimary,
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  packThanksRow: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: 8,
-  },
-  packThanksText: {
-    color: colors.textSecondary,
-    fontSize: 14,
   },
   packDoneBtn: {
     marginTop: spacing.md,
@@ -5253,12 +5746,104 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginTop: spacing.xs,
   },
-  streakSub: {
-    fontSize: 15,
+  streakWeekRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 10,
+    marginBottom: spacing.lg,
+  },
+  streakWeekDay: {
+    alignItems: 'center',
+  },
+  streakWeekDot: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  streakWeekDotLit: {
+    backgroundColor: '#f59e0b',
+    borderColor: '#f59e0b',
+  },
+  streakWeekDotToday: {
+    borderWidth: 2,
+    borderColor: '#fbbf24',
+  },
+  streakWeekLetter: {
+    fontSize: 11,
+    fontWeight: '600',
     color: colors.textMuted,
+    marginTop: 6,
+  },
+  streakWeekLetterToday: {
+    color: colors.textPrimary,
+  },
+  streakUpNext: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.accentLight,
+    textAlign: 'center',
+    marginTop: spacing.md,
+  },
+  streakReminderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: spacing.lg,
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(167, 139, 250, 0.4)',
+  },
+  streakReminderBtnText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.accentLight,
+  },
+  reminderOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    justifyContent: 'flex-end' as const,
+  },
+  reminderSheet: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 24,
+    paddingTop: 24,
+    alignItems: 'center' as const,
+  },
+  reminderTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: colors.textPrimary,
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  reminderBody: {
+    fontSize: 15,
+    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 22,
-    paddingHorizontal: spacing.lg,
+    marginBottom: 8,
+  },
+  reminderPickerWrap: {
+    alignItems: 'center' as const,
+    marginBottom: 12,
+  },
+  streakReminderOn: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.success,
+    textAlign: 'center',
+    marginTop: spacing.lg,
   },
   tapThroughContainer: {
     flex: 1,
@@ -5334,6 +5919,23 @@ const styles = StyleSheet.create({
     fontWeight: '200',
     color: colors.textPrimary,
     fontVariant: ['tabular-nums'],
+  },
+  breathPrepLabel: {
+    marginBottom: spacing.lg,
+  },
+  breathPrepCount: {
+    fontSize: 96,
+    fontWeight: '200',
+    color: colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  breathPrepHint: {
+    marginTop: spacing.md,
+    marginBottom: spacing.xl,
+    fontSize: 16,
+    fontWeight: '500',
+    color: colors.textSecondary,
+    textAlign: 'center',
   },
   // Body scan: row layout with zone dots on the left and text card on the right
   bodyScanRow: {

@@ -724,6 +724,10 @@ in `CIRCLE_BREATH_MODEL_CONFIG` in `mobile/app/lesson/[id].tsx` with `timing`
 (ms: inhale, hold-in, exhale, hold-out) and `wallDrive: true` so the bubble and
 Inhale/Exhale labels stay locked to wall time. Set `haptic_pattern.cycle_seconds`
 to the total cycle length in seconds (must match the sum of those ms phases).
+The player shows a 3-2-1 get-ready countdown before the clock starts for every
+breathing exercise (models in that config, any `interactive_model` containing
+"breath", and `physiological_sigh`). New packs get it automatically — do not add
+a content flag or loader field.
 
 ---
 

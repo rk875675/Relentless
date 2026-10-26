@@ -36,6 +36,8 @@ type Props = {
   ringColor?: string;
   /** Called once when the merge animation finishes — parent should clear the delta. */
   onDeltaConsumed?: () => void;
+  /** Hold before the delta arc starts growing, so the ring is seen first. */
+  deltaDelayMs?: number;
 };
 
 export function ProgressRing({
@@ -46,6 +48,7 @@ export function ProgressRing({
   strokeWidth = 5,
   ringColor = colors.accent,
   onDeltaConsumed,
+  deltaDelayMs = 0,
 }: Props) {
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
@@ -73,6 +76,9 @@ export function ProgressRing({
   const animFrameRef = useRef<ReturnType<typeof requestAnimationFrame> | null>(null);
   const mergeFrameRef = useRef<ReturnType<typeof requestAnimationFrame> | null>(null);
   const mergeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const delayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deltaDelayMsRef = useRef(deltaDelayMs);
+  deltaDelayMsRef.current = deltaDelayMs;
   const onDeltaConsumedRef = useRef(onDeltaConsumed);
   onDeltaConsumedRef.current = onDeltaConsumed;
 
@@ -80,6 +86,7 @@ export function ProgressRing({
     if (animFrameRef.current != null) { cancelAnimationFrame(animFrameRef.current); animFrameRef.current = null; }
     if (mergeFrameRef.current != null) { cancelAnimationFrame(mergeFrameRef.current); mergeFrameRef.current = null; }
     if (mergeTimerRef.current != null) { clearTimeout(mergeTimerRef.current); mergeTimerRef.current = null; }
+    if (delayTimerRef.current != null) { clearTimeout(delayTimerRef.current); delayTimerRef.current = null; }
 
     if (delta == null || delta.amount === 0) {
       setArcProgress(0);
@@ -90,7 +97,7 @@ export function ProgressRing({
     setArcProgress(0);
     setMergeProgress(0);
 
-    const startTime = Date.now();
+    let startTime = Date.now();
     const DURATION = 900;
     const tick = () => {
       const t = Math.min((Date.now() - startTime) / DURATION, 1);
@@ -117,12 +124,22 @@ export function ProgressRing({
         }, 3000);
       }
     };
-    animFrameRef.current = requestAnimationFrame(tick);
+    const delay = deltaDelayMsRef.current;
+    if (delay > 0) {
+      delayTimerRef.current = setTimeout(() => {
+        delayTimerRef.current = null;
+        startTime = Date.now();
+        animFrameRef.current = requestAnimationFrame(tick);
+      }, delay);
+    } else {
+      animFrameRef.current = requestAnimationFrame(tick);
+    }
 
     return () => {
       if (animFrameRef.current != null) { cancelAnimationFrame(animFrameRef.current); animFrameRef.current = null; }
       if (mergeFrameRef.current != null) { cancelAnimationFrame(mergeFrameRef.current); mergeFrameRef.current = null; }
       if (mergeTimerRef.current != null) { clearTimeout(mergeTimerRef.current); mergeTimerRef.current = null; }
+      if (delayTimerRef.current != null) { clearTimeout(delayTimerRef.current); delayTimerRef.current = null; }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [delta?.amount]);

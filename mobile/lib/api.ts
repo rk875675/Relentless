@@ -57,7 +57,9 @@ export async function apiFetch<T = unknown>(
     const code =
       typeof json?.error === 'object' && json.error !== null && 'code' in json.error
         ? String((json.error as { code?: unknown }).code)
-        : null;
+        : res.status >= 500
+          ? 'SERVER_ERROR'
+          : null;
     const message =
       typeof json?.error === 'object' && json.error !== null && 'message' in json.error
         ? String((json.error as { message?: unknown }).message)
