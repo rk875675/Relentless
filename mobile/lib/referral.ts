@@ -236,9 +236,8 @@ export type ReferralHomeBadge =
  * Home-badge visibility from server eligibility — not lifetime invite history.
  *
  *   CLAIM — reward is ready and Apple will still accept an apply
- *   hidden — this period's reward is used / blocked (applied, slot used,
- *            or an offer already on the renewal)
- *   GET    — otherwise
+ *   hidden — otherwise. The persistent "GET 20% OFF" invite badge is retired;
+ *            inviting is the post-lesson popup and the profile row.
  *
  * Latest reward `applied` alone is not enough: that row can be from a prior
  * period. `give_slot_used` is the current-period signal.
@@ -248,7 +247,6 @@ export function deriveReferralHomeBadge(state: ReferralState): ReferralHomeBadge
 
   const rewardStatus = state.reward?.status ?? null;
   const cannotApply = state.has_active_renewal_offer;
-  const slotUsedThisPeriod = state.reason === 'give_slot_used';
 
   if (state.reason === 'trial_not_paid') return { visible: false };
 
@@ -256,17 +254,7 @@ export function deriveReferralHomeBadge(state: ReferralState): ReferralHomeBadge
     return { visible: true, text: 'CLAIM 20% OFF' };
   }
 
-  // No GET/CLAIM if they cannot actually receive 20% this cycle: slot used,
-  // or Apple already has an offer on the next renewal (cannot stack).
-  if (slotUsedThisPeriod || cannotApply || state.reason === 'renewal_offer_active') {
-    return { visible: false };
-  }
-
-  if (!state.eligible || !state.share_code) {
-    return { visible: false };
-  }
-
-  return { visible: true, text: 'GET 20% OFF' };
+  return { visible: false };
 }
 
 /**

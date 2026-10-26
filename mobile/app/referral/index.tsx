@@ -30,10 +30,11 @@ import {
   trackReferralInviteTabViewed,
   trackReferralShareTapped,
 } from '@/lib/referral-analytics';
+import { recordReferralCodeShared, takeReferralAutoshare } from '@/lib/referral-popup-state';
 
 // App Store Connect app ID — matches ascAppId in mobile/eas.json.
 const APP_STORE_URL = 'https://apps.apple.com/app/id6762413686';
-const AMBASSADOR_EMAIL = 'admin@relentlessmentaltoughness.com';
+const AMBASSADOR_EMAIL = 'admin@relentlesstough.com';
 
 // ---------------------------------------------------------------------------
 // HUMAN INPUT NEEDED — placeholder copy. Every user-facing string for the
@@ -201,7 +202,7 @@ function inviteTitle(invite: ReferralInvite): string {
 }
 
 export default function ReferralScreen() {
-  const { refreshUserState } = useAuth();
+  const { refreshUserState, session } = useAuth();
   const [state, setState] = useState<ReferralState | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -246,23 +247,28 @@ export default function ReferralScreen() {
     setRefreshing(false);
   };
 
-  const shareCode = async (code: string) => {
+  const shareCode = useCallback(async (code: string, cadence: ReferralCadence | null, periodEnd: string | null) => {
     try {
       // Single message: invite text + code on its own line (so the recipient
       // can long-press-select just the code in iMessage) + App Store link.
       // Apple redeem URLs are deliberately not distributed (PRD 10.5.4).
-      await Share.share({ message: COPY.shareMessage(code, state?.cadence ?? null) });
+      const result = await Share.share({ message: COPY.shareMessage(code, cadence) });
+      const userId = session?.user?.id;
+      if (result.action === Share.sharedAction && userId) {
+        void recordReferralCodeShared(userId, periodEnd);
+      }
     } catch {
       // Dismissed share sheet is not an error.
     }
-  };
+  }, [session?.user?.id]);
 
-  const handleShare = async () => {
+  const handleShare = useCallback(async (source: 'invite_tab' | 'popup_autoshare' = 'invite_tab') => {
     if (busy) return;
     let code = state?.share_code ?? null;
     trackReferralShareTapped({
       cadence: state?.cadence ?? null,
       had_code: !!code,
+      source,
     });
     if (!code) {
       setBusy(true);
@@ -277,8 +283,17 @@ export default function ReferralScreen() {
       await load();
     }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    await shareCode(code);
-  };
+    await shareCode(code, state?.cadence ?? null, state?.period_end ?? null);
+  }, [busy, load, shareCode, state]);
+
+  const autoShareTried = useRef(false);
+  useEffect(() => {
+    if (loading || autoShareTried.current) return;
+    if (!takeReferralAutoshare()) return;
+    autoShareTried.current = true;
+    if (!state?.eligible) return;
+    void handleShare('popup_autoshare');
+  }, [loading, state, handleShare]);
 
   const handleApply = async () => {
     if (busy) return;
@@ -549,7 +564,7 @@ export default function ReferralScreen() {
                 style={styles.ambassadorBtn}
                 onPress={() => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  void Linking.openURL('https://ambassador.relentlessmentaltoughness.com/');
+                  void Linking.openURL('https://ambassador.relentlesstough.com/');
                 }}
                 activeOpacity={0.8}
               >
