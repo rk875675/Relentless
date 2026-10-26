@@ -21,12 +21,16 @@ import {
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '@/lib/auth-context';
 import { apiFetch } from '@/lib/api';
 import { supabase } from '@/lib/supabase';
-import { getDeviceLocalCalendarYmd, HOME_PROGRAM_ANCHOR_HEADERS } from '@/lib/device-calendar';
+import {
+  calendarDaysUntilYmd,
+  getDeviceLocalCalendarYmd,
+  HOME_PROGRAM_ANCHOR_HEADERS,
+} from '@/lib/device-calendar';
 import { ProgressRing, type ScoreDelta } from '@/components/ProgressRing';
 import { MoreProgramsSkeleton, WorkoutCardSkeleton } from '@/components/Skeleton';
 import { getPendingGainDeltas, clearPendingGainDeltas, type MacDeltas } from '@/lib/pending-deltas';
@@ -36,7 +40,24 @@ import { getCached, setCached, bustCache } from '@/lib/api-cache';
 import { coachAvatarSource } from '@/lib/coach-photo';
 import { scheduleScrollFooterAboveKeyboard } from '@/lib/schedule-scroll-for-keyboard';
 import { maybeRequestAppStoreReview, reviewPromptMayBeOnScreen } from '@/lib/app-store-review-prompt';
-import ReferralPopup from '@/components/ReferralPopup';
+import { claimHomePromptSlot, homePromptSlotAvailable } from '@/lib/home-prompt-gate';
+import { prefetchLessonDetail } from '@/lib/lesson-prefetch';
+import { approxLessonMinutes } from '@/lib/approx-lesson-minutes';
+import ReferralPopup, { type ReferralPopupVariant } from '@/components/ReferralPopup';
+import GoalDatePrompt from '@/components/GoalDatePrompt';
+import StreakSheet from '@/components/StreakSheet';
+import StreakFreezeSavedModal from '@/components/StreakFreezeSavedModal';
+import { streakFreezeIsAvailable } from '@/lib/streak-freeze';
+import {
+  decideGoalPrompt,
+  emptyGoalDetails,
+  loadGoalDetails,
+  recordGoalDebriefed,
+  recordGoalPromptShown,
+  saveGoalDetails,
+  type GoalDetails,
+  type GoalSheetMode,
+} from '@/lib/goal-date-prompt-state';
 import {
   isReferralEnabled,
   fetchReferralState,
@@ -45,9 +66,11 @@ import {
   type ReferralHomeBadgeText,
 } from '@/lib/referral';
 import {
+  armReferralAutoshare,
   canShowReferralPopup,
   recordReferralPopupShown,
   takeLessonCompletedForReferral,
+  takePackCompletedForReferral,
 } from '@/lib/referral-popup-state';
 import { trackReferralBadgeTapped } from '@/lib/referral-analytics';
 import {
@@ -88,11 +111,51 @@ type WodCardProps = {
   /** e.g. "30-Day Sprint (Day 5/30)" */
   programLine?: string | null;
   coachPhoto?: ImageSourcePropType | null;
+  /** Overlay label. After today's scheduled workout is done, this is not "Workout of the Day". */
+  eyebrow?: string;
   onPress: () => void;
   onSchedule?: () => void;
+  /** Pill over the hero (e.g. first-session "Picked for you"). */
+  badge?: string;
+  /** Gentle breathing pulse on Start to invite the first tap. */
+  highlight?: boolean;
+  startLabel?: string;
 };
 
-function WodCard({ title, programLine, coachPhoto, onPress, onSchedule }: WodCardProps) {
+function WodCard({
+  title,
+  programLine,
+  coachPhoto,
+  eyebrow = 'Workout of The Day',
+  onPress,
+  onSchedule,
+  badge,
+  highlight = false,
+  startLabel = 'Start',
+}: WodCardProps) {
+  const startPulse = useRef(new Animated.Value(1)).current;
+  const badgeIn = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!highlight) {
+      startPulse.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(startPulse, { toValue: 1.05, duration: 900, useNativeDriver: true }),
+        Animated.timing(startPulse, { toValue: 1, duration: 900, useNativeDriver: true }),
+        Animated.delay(600),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [highlight, startPulse]);
+  useEffect(() => {
+    if (!badge) return;
+    badgeIn.setValue(0);
+    Animated.spring(badgeIn, { toValue: 1, friction: 6, tension: 80, delay: 250, useNativeDriver: true }).start();
+  }, [badge, badgeIn]);
+
   // Explicit pixel sizing so the hero can never collapse or misalign:
   // card width = window - home content padding (20 × 2) - card border (1 × 2).
   // The wrap is shifted left by the card's inner padding (32) so the photo
@@ -120,7 +183,20 @@ function WodCard({ title, programLine, coachPhoto, onPress, onSchedule }: WodCar
             <Ionicons name="person" size={64} color={colors.textSecondary} />
           </View>
         )}
-        <Text style={styles.wodHeader}>Workout of The Day</Text>
+        <Text style={styles.wodHeader}>{eyebrow}</Text>
+        {badge ? (
+          <Animated.View
+            style={[
+              styles.wodBadge,
+              {
+                opacity: badgeIn,
+                transform: [{ scale: badgeIn.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }) }],
+              },
+            ]}
+          >
+            <Text style={styles.wodBadgeText}>{badge}</Text>
+          </Animated.View>
+        ) : null}
       </View>
 
       {/* Lesson title + program line */}
@@ -135,9 +211,11 @@ function WodCard({ title, programLine, coachPhoto, onPress, onSchedule }: WodCar
             <Text style={styles.wodScheduleBtnText}>Schedule</Text>
           </TouchableOpacity>
         ) : null}
-        <View style={styles.wodBeginBtn}>
-          <Text style={styles.wodBeginBtnText}>Start</Text>
-        </View>
+        <Animated.View
+          style={[styles.wodBeginBtn, highlight && styles.wodBeginBtnGlow, { transform: [{ scale: startPulse }] }]}
+        >
+          <Text style={styles.wodBeginBtnText}>{startLabel}</Text>
+        </Animated.View>
       </View>
     </TouchableOpacity>
   );
@@ -224,6 +302,8 @@ type Progress = {
   commitment_score: number;
   updated_at?: string | null;
   deltas?: MacDeltas | null;
+  /** Lifetime lesson completions (any lesson). Absent when progress failed to load. */
+  total_completions?: number;
 };
 
 type Streak = {
@@ -232,15 +312,16 @@ type Streak = {
   last_activity_date: string | null;
   updated_at?: string | null;
   freebie_used?: boolean;
+  streak_freeze_available?: boolean;
+  /** Next Monday once this week's freeze is used. Null while it is still available. */
+  streak_freeze_resets_on?: string | null;
+  /** Local days with a completion in the last 7 days (server, additive). */
+  recent_active_dates?: string[];
 };
 
 function getDaysUntil(dateStr: string | null): number | null {
-  if (!dateStr) return null;
-  const target = new Date(dateStr + 'T00:00:00');
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const diff = Math.ceil((target.getTime() - today.getTime()) / 86400000);
-  return diff >= 0 ? diff : null;
+  const diff = calendarDaysUntilYmd(dateStr);
+  return diff != null && diff >= 0 ? diff : null;
 }
 
 const emptyProgress: Progress = {
@@ -260,6 +341,12 @@ function streakFreebieModalAckKey(userId: string): string {
   return `relentless:streak_freebie_ack_ymd:${userId}`;
 }
 
+function ymdOnly(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(value);
+  return match ? match[1] : value;
+}
+
 function lastKnownStreakKey(userId: string): string {
   return `relentless:last_known_streak:${userId}`;
 }
@@ -276,6 +363,20 @@ const MISS_REFLECTION_JOURNAL_PATH = '/journal?entry_type=miss_reflection&limit=
 const REFERRAL_POPUP_DELAY_MS = 2500;
 // How recently a review request counts as "the dialog may be on screen".
 const REFERRAL_POPUP_REVIEW_WINDOW_MS = 60_000;
+// Longer than the push prompt's 1.5s and the referral popup's 2.5s timers so
+// both can claim the screen first.
+const GOAL_PROMPT_DELAY_MS = 3500;
+const PUSH_PROMPT_DELAY_MS = 1500;
+
+const FIRST_SESSION_BADGE = 'PICKED FOR YOU';
+const FIRST_SESSION_WOD_EYEBROW = 'Your First Workout';
+function firstSessionStartLabel(durationSeconds: number): string {
+  return durationSeconds > 0 ? `Start · ${approxLessonMinutes(durationSeconds)} min` : 'Start';
+}
+function firstSessionProgramLine(base: string | null, sports: string[]): string | null {
+  if (!base) return null;
+  return sports.length > 0 ? `${base} · Built for ${sports.join(' / ')}` : base;
+}
 
 type MissReflectionJournalListResponse = {
   items: { created_at: string; entry_type: string }[];
@@ -350,6 +451,8 @@ export default function HomeScreen() {
     hasPremiumAccess,
     entitlementStatus,
     sport,
+    profileLoaded,
+    updateCompetitionDate,
   } = useAuth();
   const currentUserId = session?.user?.id ?? null;
   const router = useRouter();
@@ -361,8 +464,13 @@ export default function HomeScreen() {
   const [packCoverImage, setPackCoverImage] = useState<string | null>(null);
   const [packSwitching, setPackSwitching] = useState(false);
   const [lastWod, setLastWod] = useState<Lesson | null>(null);
+  // Server flag: today's scheduled workout is already complete. Extra lessons
+  // the same local day are not labeled Workout of the Day; the next local day
+  // clears it because it is compared to X-Local-Date.
+  const [dailyWorkoutDone, setDailyWorkoutDone] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [streak, setStreak] = useState<Streak | null>(null);
+  const homeFocused = useIsFocused();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [progressLoadError, setProgressLoadError] = useState(false);
@@ -393,6 +501,7 @@ export default function HomeScreen() {
   const [showFreebieModal, setShowFreebieModal] = useState(false);
   const [keyboardBottomPad, setKeyboardBottomPad] = useState(0);
   const [showPushPrompt, setShowPushPrompt] = useState(false);
+  const [streakSheetVisible, setStreakSheetVisible] = useState(false);
   const [pushPromptBusy, setPushPromptBusy] = useState(false);
   // In-app workout scheduling (Schedule button -> local reminder time wheel).
   // Independent of the server push reminders above.
@@ -406,8 +515,6 @@ export default function HomeScreen() {
   /** null = not yet loaded this session (skeleton); [] = loaded, nothing to show. */
   const [recPrograms, setRecPrograms] = useState<RecommendedProgram[] | null>(null);
   const [suggestPool, setSuggestPool] = useState<RecommendedProgram[]>([]);
-  const freebieScale = useRef(new Animated.Value(0)).current;
-  const freebieOpacity = useRef(new Animated.Value(0)).current;
   const deltaDateRef = useRef<string | null>(null);
   const scrollRef = useRef<ScrollView>(null);
   const homeScrollYRef = useRef(0);
@@ -422,6 +529,14 @@ export default function HomeScreen() {
   const streakTransitionBusyRef = useRef(false);
   /** Quiet retries for the post-purchase entitlement race (see fetchData). */
   const entitlementRetryRef = useRef(0);
+  /** Drops a Home fetch that finished after a newer one started. */
+  const homeFetchGen = useRef(0);
+
+  // Server-backed: unknown (loading / progress error) counts as neither, so
+  // existing users keep today's Home and prompts never fire on a guess.
+  const totalCompletions = loading ? undefined : progress?.total_completions;
+  const isFirstSession = totalCompletions === 0;
+  const autoPromptsAllowed = typeof totalCompletions === 'number' && totalCompletions >= 1;
 
   const journalPrompt = "What's on your mind going into today's session?";
 
@@ -463,6 +578,7 @@ export default function HomeScreen() {
   );
 
   const fetchData = useCallback(async (isPullRefresh = false) => {
+    const gen = ++homeFetchGen.current;
     setError('');
     setProgressLoadError(false);
     setStreakLoadError(false);
@@ -476,6 +592,7 @@ export default function HomeScreen() {
       },
       freebieAckYmd: string | null,
     ) => {
+      if (gen !== homeFetchGen.current) return;
       setShowMissReflection(false);
       const items = missJournalRes.error ? undefined : missJournalRes.data?.items;
       const latestCreated = items?.[0]?.created_at;
@@ -490,13 +607,19 @@ export default function HomeScreen() {
         const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
         const daysSince = Math.floor((today.getTime() - lastDate.getTime()) / 86400000);
 
+        const freezeReady = streakFreezeIsAvailable(streakData);
+        const gapYmd = ymdOnly(streakData.last_activity_date);
         const shouldShowFreebie =
           daysSince === 2 &&
-          !streakData.freebie_used &&
-          streakData.last_activity_date !== freebieAckYmd;
+          freezeReady &&
+          gapYmd !== ymdOnly(freebieAckYmd);
 
         if (shouldShowFreebie) {
           setShowFreebieModal(true);
+          // Count this gap as seen as soon as it appears, so a reload does not play it again.
+          if (gapYmd && currentUserId) {
+            void AsyncStorage.setItem(streakFreebieModalAckKey(currentUserId), gapYmd);
+          }
         } else {
           setShowFreebieModal(false);
         }
@@ -504,7 +627,7 @@ export default function HomeScreen() {
           !shouldShowFreebie &&
           !missJournalDismissed &&
           !hasMissJournalForGap &&
-          (daysSince >= 3 || (daysSince === 2 && streakData.freebie_used))
+          (daysSince >= 3 || (daysSince === 2 && !freezeReady))
         ) {
           setShowMissReflection(true);
         }
@@ -522,6 +645,7 @@ export default function HomeScreen() {
       const cachedStreak = getCached<Streak>('/streak');
       if (cachedLesson && cachedProgress && cachedStreak) {
         setLesson(cachedLesson.data);
+        setDailyWorkoutDone(cachedLesson.rawBody?.completed_today === true);
         setProgramComplete(cachedLesson.rawBody?.program_complete === true);
         setPackCoverImage(
           typeof cachedLesson.rawBody?.pack_cover_image === 'string'
@@ -602,6 +726,7 @@ export default function HomeScreen() {
     const nextLesson = lessonRes.data ?? null;
     setLesson(nextLesson);
     if (!lessonRes.error) {
+      setDailyWorkoutDone(lessonRes.rawBody?.completed_today === true);
       setProgramComplete(lessonRes.rawBody?.program_complete === true);
       setPackCoverImage(
         typeof lessonRes.rawBody?.pack_cover_image === 'string'
@@ -694,20 +819,121 @@ export default function HomeScreen() {
   const referralPopupShownRef = useRef(false);
   const [showReferralPopup, setShowReferralPopup] = useState(false);
   const [referralCadence, setReferralCadence] = useState<ReferralCadence | null>(null);
+  const [referralVariant, setReferralVariant] = useState<ReferralPopupVariant>('lesson');
+  const [referralPackTitle, setReferralPackTitle] = useState<string | null>(null);
   // Persistent badge — deriveReferralHomeBadge() owns visibility + copy.
+  // Only CLAIM 20% OFF can appear; the GET invite badge is retired.
   // Re-checked on tab focus so apply / new invites update without a restart.
   const [referralBannerVisible, setReferralBannerVisible] = useState(false);
-  const [referralBadgeText, setReferralBadgeText] = useState<ReferralHomeBadgeText>('GET 20% OFF');
+  const [referralBadgeText, setReferralBadgeText] = useState<ReferralHomeBadgeText>('CLAIM 20% OFF');
   const referralBadgeBounce = useRef(new Animated.Value(0)).current;
 
   // Read through a ref, not the closure: the checks below run after a delay,
   // and any of these can flip in the meantime (the freebie is set during
   // fetchData, the push prompt on its own 1.5s timer).
+  const [goalPromptMode, setGoalPromptMode] = useState<GoalSheetMode | null>(null);
+  const [goalDetails, setGoalDetails] = useState<GoalDetails>(() => emptyGoalDetails());
+  const profileSports = (sport ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const otherPromptVisibleRef = useRef(false);
   useEffect(() => {
     otherPromptVisibleRef.current =
-      showFreebieModal || showPushPrompt || showMissReflection || schedulePickerVisible;
-  }, [showFreebieModal, showPushPrompt, showMissReflection, schedulePickerVisible]);
+      showFreebieModal || showPushPrompt || showMissReflection || schedulePickerVisible
+      || goalPromptMode !== null || streakSheetVisible;
+  }, [showFreebieModal, showPushPrompt, showMissReflection, schedulePickerVisible, goalPromptMode, streakSheetVisible]);
+
+  // Goal-date prompt: lowest priority of all. Evaluated once per session, and
+  // re-armed whenever another prompt closes, so it never stacks on top of one.
+  const goalPromptHandledRef = useRef(false);
+  const goalDebriefDateRef = useRef<string | null>(null);
+  const anyHomePromptVisible =
+    showFreebieModal || showPushPrompt || showMissReflection || schedulePickerVisible || showReferralPopup
+    || streakSheetVisible;
+  useEffect(() => {
+    if (
+      !homeFocused || goalPromptHandledRef.current || !currentUserId || !profileLoaded || loading
+      || anyHomePromptVisible || !autoPromptsAllowed || !homePromptSlotAvailable(currentUserId)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          if (await reviewPromptMayBeOnScreen(REFERRAL_POPUP_REVIEW_WINDOW_MS)) return;
+          const mode = await decideGoalPrompt(currentUserId, competitionDate, getDeviceLocalCalendarYmd());
+          const details = await loadGoalDetails(currentUserId);
+          if (cancelled || otherPromptVisibleRef.current || goalPromptHandledRef.current) return;
+          goalPromptHandledRef.current = true;
+          if (!mode) return;
+          if (!claimHomePromptSlot(currentUserId)) return;
+          void recordGoalPromptShown(currentUserId);
+          if (mode === 'debrief' && competitionDate) {
+            goalDebriefDateRef.current = competitionDate;
+            void recordGoalDebriefed(currentUserId, competitionDate);
+          }
+          setGoalDetails(details ?? emptyGoalDetails());
+          setGoalPromptMode(mode);
+        } catch {
+          // Never surface prompt-gating failures on Home.
+        }
+      })();
+    }, GOAL_PROMPT_DELAY_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [homeFocused, currentUserId, profileLoaded, loading, anyHomePromptVisible, competitionDate, autoPromptsAllowed]);
+
+  const saveGoalDate = useCallback(
+    async (ymd: string | null, details: GoalDetails): Promise<string | null> => {
+      const err = await updateCompetitionDate(ymd);
+      if (!err && currentUserId) {
+        const next = ymd ? details : emptyGoalDetails(details.sports);
+        setGoalDetails(next);
+        void saveGoalDetails(currentUserId, next);
+      }
+      return err;
+    },
+    [currentUserId, updateCompetitionDate],
+  );
+
+  const openGoalEditor = useCallback(() => {
+    if (!currentUserId || goalPromptMode) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    goalPromptHandledRef.current = true;
+    void (async () => {
+      const details = await loadGoalDetails(currentUserId);
+      setGoalDetails(details ?? emptyGoalDetails());
+      const hasUpcoming = competitionDate != null && competitionDate >= getDeviceLocalCalendarYmd();
+      setGoalPromptMode(hasUpcoming ? 'edit' : 'setup');
+    })();
+  }, [competitionDate, currentUserId, goalPromptMode]);
+
+  const saveGoalDebriefJournal = useCallback((entryBody: string) => {
+    const debriefDate = goalDebriefDateRef.current;
+    void (async () => {
+      const { error: saveErr } = await apiFetch('/journal', {
+        method: 'POST',
+        headers: { ...HOME_PROGRAM_ANCHOR_HEADERS },
+        body: {
+          body: entryBody,
+          ...(debriefDate ? { competition_date: debriefDate } : {}),
+        },
+      });
+      if (!saveErr) bustCache('/journal?limit=50');
+    })();
+  }, []);
+
+  const presentReferralPopup = useCallback((
+    variant: ReferralPopupVariant,
+    packTitle: string | null,
+    cadence?: ReferralCadence | null,
+  ) => {
+    setReferralVariant(variant);
+    setReferralPackTitle(variant === 'pack' ? packTitle : null);
+    if (cadence !== undefined) setReferralCadence(cadence);
+    setShowReferralPopup(true);
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
@@ -715,8 +941,13 @@ export default function HomeScreen() {
       // arrives, and consuming the signal while it is still null would spend
       // it on a pass that can never show the popup.
       if (referralPopupShownRef.current || !currentUserId) return;
-      // Spends the signal for this return whether or not we end up showing.
-      if (!takeLessonCompletedForReferral()) return;
+      // Pack finish wins over the lesson signal for this same return.
+      const pack = takePackCompletedForReferral();
+      if (pack) takeLessonCompletedForReferral();
+      const lessonDone = pack ? false : takeLessonCompletedForReferral();
+      if (!pack && !lessonDone) return;
+      const variant: ReferralPopupVariant = pack ? 'pack' : 'lesson';
+      const packTitle = pack?.title ?? null;
 
       let cancelled = false;
       const timer = setTimeout(() => {
@@ -740,12 +971,12 @@ export default function HomeScreen() {
           if (otherPromptVisibleRef.current) return;
           if (await reviewPromptMayBeOnScreen(REFERRAL_POPUP_REVIEW_WINDOW_MS)) return;
           if (cancelled || otherPromptVisibleRef.current) return;
+          if (!claimHomePromptSlot(currentUserId)) return;
 
           // Shown first, then recorded: a slot must never be spent on a popup
           // the user did not actually see.
           referralPopupShownRef.current = true;
-          setReferralCadence(state.cadence);
-          setShowReferralPopup(true);
+          presentReferralPopup(variant, packTitle, state.cadence);
           void recordReferralPopupShown(currentUserId);
         })();
       }, REFERRAL_POPUP_DELAY_MS);
@@ -755,7 +986,7 @@ export default function HomeScreen() {
         clearTimeout(timer);
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentUserId]),
+    }, [currentUserId, presentReferralPopup]),
   );
 
   const refreshPrograms = useCallback(async () => {
@@ -771,7 +1002,11 @@ export default function HomeScreen() {
 
   const refreshSuggestPool = useCallback(async () => {
     const res = await apiFetch<{ items: RecommendedProgram[] }>('/programs?include_active=1');
-    if (res.data?.items) setSuggestPool(res.data.items);
+    if (res.data?.items) {
+      setSuggestPool(res.data.items);
+      // Same response the Library renders; warming it here makes that tab instant.
+      setCached('/programs?include_active=1', res.data);
+    }
   }, []);
 
   // "More programs you might like" rail — hidden when the API returns nothing
@@ -785,6 +1020,11 @@ export default function HomeScreen() {
       void refreshSuggestPool();
     }, [refreshPrograms, refreshSuggestPool]),
   );
+
+  const openLibraryTab = useCallback(() => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    router.navigate('/(tabs)/library' as any);
+  }, [router]);
 
   // Tapping a featured program row goes straight to the full library (same
   // destination as the "Explore the full library" button below) instead of
@@ -843,12 +1083,19 @@ export default function HomeScreen() {
   }, [lesson?.id]);
 
   // Show the push notification pre-permission prompt once, after the first
-  // successful home load. Uses `loading` (state) not `initialLoadDone` (ref)
-  // so the effect reliably re-runs when data is ready. Delayed 1.5s so the
-  // WOD card has rendered before the modal appears.
+  // successful home load once the user has finished a lesson. Uses `loading`
+  // (state) not `initialLoadDone` (ref) so the effect reliably re-runs when
+  // data is ready. Delayed so the WOD card has rendered before the modal
+  // appears; yields to the review dialog and any other Home prompt.
   useEffect(() => {
-    if (!currentUserId || loading) return;
+    if (
+      !homeFocused || !currentUserId || loading || !autoPromptsAllowed
+      || !homePromptSlotAvailable(currentUserId)
+    ) {
+      return;
+    }
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     void (async () => {
       const key = pushPromptShownKey(currentUserId);
       const shown = await AsyncStorage.getItem(key);
@@ -863,12 +1110,27 @@ export default function HomeScreen() {
         await AsyncStorage.setItem(key, 'true');
         return;
       }
-      setTimeout(() => {
-        if (!cancelled) setShowPushPrompt(true);
-      }, 1500);
+      timer = setTimeout(() => {
+        void (async () => {
+          if (cancelled || otherPromptVisibleRef.current) return;
+          if (await reviewPromptMayBeOnScreen(REFERRAL_POPUP_REVIEW_WINDOW_MS)) return;
+          if (cancelled || otherPromptVisibleRef.current) return;
+          if (!claimHomePromptSlot(currentUserId)) return;
+          setShowPushPrompt(true);
+        })();
+      }, PUSH_PROMPT_DELAY_MS);
     })();
-    return () => { cancelled = true; };
-  }, [currentUserId, loading]);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [homeFocused, currentUserId, loading, autoPromptsAllowed]);
+
+  // Warm the first lesson's detail so it opens without a network wait.
+  useEffect(() => {
+    if (!isFirstSession || !currentUserId || !lesson?.id) return;
+    prefetchLessonDetail(currentUserId, lesson.id);
+  }, [isFirstSession, currentUserId, lesson?.id]);
 
   // Referral home-screen banner — derive visibility + text from referral state.
   // Re-evaluated on every tab focus so changes (new invites, claimed reward)
@@ -913,17 +1175,6 @@ export default function HomeScreen() {
     return () => anim.stop();
   }, [referralBannerVisible, referralBadgeBounce]);
 
-  useEffect(() => {
-    if (!showFreebieModal) return;
-    freebieScale.setValue(0);
-    freebieOpacity.setValue(0);
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    Animated.sequence([
-      Animated.timing(freebieOpacity, { toValue: 1, duration: 200, useNativeDriver: true }),
-      Animated.spring(freebieScale, { toValue: 1, friction: 5, tension: 100, useNativeDriver: true }),
-    ]).start();
-  }, [showFreebieModal]);
-
   // Inflate bottom padding when keyboard opens (gives the ScrollView room to scroll)
   // then center the pre-workout check-in card once the keyboard is fully up.
   useEffect(() => {
@@ -946,14 +1197,11 @@ export default function HomeScreen() {
   }, []);
 
   const dismissFreebie = () => {
-    const ymd = streak?.last_activity_date;
+    const ymd = ymdOnly(streak?.last_activity_date);
     if (ymd && currentUserId) {
       void AsyncStorage.setItem(streakFreebieModalAckKey(currentUserId), ymd);
     }
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    Animated.timing(freebieOpacity, { toValue: 0, duration: 200, useNativeDriver: true }).start(() => {
-      setShowFreebieModal(false);
-    });
+    setShowFreebieModal(false);
   };
 
   const dismissPushPrompt = useCallback(async () => {
@@ -1019,7 +1267,7 @@ export default function HomeScreen() {
     });
     await flushPreWorkoutJournal();
     bustCache('/lessons/next', '/progress', '/streak');
-    router.push(`/lesson/${targetId}` as any);
+    router.push((overrideId ? `/lesson/${targetId}` : `/lesson/${targetId}?wod=1`) as any);
   };
 
   useEffect(() => {
@@ -1136,7 +1384,13 @@ export default function HomeScreen() {
           {(() => {
             const days = getDaysUntil(competitionDate);
             return (
-              <View style={styles.countdownPill}>
+              <TouchableOpacity
+                style={styles.countdownPill}
+                activeOpacity={0.8}
+                onPress={openGoalEditor}
+                accessibilityRole="button"
+                accessibilityLabel={days != null ? `${days} days to go. Edit goal` : 'Set a goal date'}
+              >
                 <MaterialCommunityIcons
                   name="bullseye-arrow"
                   size={17}
@@ -1145,14 +1399,23 @@ export default function HomeScreen() {
                 <Text style={[styles.countdownText, days != null && { color: colors.accentLight }]}>
                   {days != null ? `${days}d` : '—'}
                 </Text>
-              </View>
+              </TouchableOpacity>
             );
           })()}
-          <View style={[
-            styles.streakPill,
-            streakLoadError && styles.streakPillMuted,
-            streakIsReset && styles.streakPillBroken,
-          ]}>
+          <TouchableOpacity
+            style={[
+              styles.streakPill,
+              streakLoadError && styles.streakPillMuted,
+              streakIsReset && styles.streakPillBroken,
+            ]}
+            activeOpacity={0.8}
+            onPress={() => {
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              setStreakSheetVisible(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="View your streak"
+          >
             <Text style={[styles.streakNum, streakIsReset && { color: colors.error }]}>
               {streakLoadError ? '—' : streak?.current_streak ?? 0}
             </Text>
@@ -1161,7 +1424,7 @@ export default function HomeScreen() {
               size={16}
               color={streakIsReset ? colors.error : streakLoadError ? colors.textMuted : '#f59e0b'}
             />
-          </View>
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -1193,7 +1456,7 @@ export default function HomeScreen() {
         <Text style={styles.dataWarning}>Progress unavailable. Pull to refresh or retry.</Text>
       )}
 
-      {/* Miss-reflection cards (PRD §7) — shown when freebie used & still inactive */}
+      {/* Miss-reflection cards (PRD §7) — shown when the freeze does not cover the gap */}
       {showMissReflection && !missJournalDismissed && (
         <>
           {/* MISSED header card */}
@@ -1405,43 +1668,83 @@ export default function HomeScreen() {
             ) : lesson ? (
               <WodCard
                 title={lesson.title}
-                programLine={programLineFor(lesson)}
+                programLine={
+                  isFirstSession
+                    ? firstSessionProgramLine(programLineFor(lesson), profileSports)
+                    : programLineFor(lesson)
+                }
                 coachPhoto={coachPhotoSource(lesson.coach)}
+                eyebrow={
+                  isFirstSession
+                    ? FIRST_SESSION_WOD_EYEBROW
+                    : dailyWorkoutDone ? 'Do Another Lesson' : 'Workout of The Day'
+                }
                 onPress={() => void handleStartWorkout()}
-                onSchedule={handleScheduleSession}
+                onSchedule={isFirstSession ? undefined : handleScheduleSession}
+                badge={isFirstSession ? FIRST_SESSION_BADGE : undefined}
+                highlight={isFirstSession}
+                startLabel={isFirstSession ? firstSessionStartLabel(lesson.duration_seconds) : undefined}
               />
             ) : (
               <TouchableOpacity
                 style={styles.wodTapArea}
-                activeOpacity={lastWod ? 0.9 : 1}
-                onPress={lastWod ? () => void handleStartWorkout(lastWod.id) : undefined}
+                activeOpacity={0.9}
+                onPress={openLibraryTab}
               >
                 <View style={styles.workoutDoneBody}>
-                  <Ionicons name="checkmark-circle" size={40} color={colors.success} style={{ marginBottom: 14 }} />
-                  <Text style={styles.workoutTitleDone}>All caught up!</Text>
-                  <Text style={styles.workoutDesc}>Come back tomorrow for the next workout</Text>
+                  <Ionicons name="library-outline" size={40} color={colors.accentLight} style={{ marginBottom: 14 }} />
+                  <Text style={styles.workoutTitleDone}>Do Another Lesson</Text>
+                  <Text style={styles.workoutDesc}>Keep the momentum going in the Library.</Text>
                 </View>
                 <View style={styles.wodActionRow}>
-                  {lastWod && (
-                    <View style={styles.wodBeginBtn}>
-                      <Ionicons name="refresh" size={15} color={colors.white} style={{ marginRight: 6 }} />
-                      <Text style={styles.wodBeginBtnText}>Repeat workout</Text>
-                    </View>
+                  <View style={styles.wodBeginBtn}>
+                    <Text style={styles.wodBeginBtnText}>Open Library</Text>
+                  </View>
+                  {lastWod ? (
+                    <TouchableOpacity
+                      style={styles.wodScheduleBtn}
+                      activeOpacity={0.85}
+                      onPress={() => void handleStartWorkout(lastWod.id)}
+                    >
+                      <Ionicons name="refresh" size={15} color={colors.accentLight} />
+                      <Text style={styles.wodScheduleBtnText}>Repeat</Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      style={styles.wodScheduleBtn}
+                      activeOpacity={0.85}
+                      onPress={handleScheduleSession}
+                    >
+                      <Ionicons name="calendar-outline" size={17} color={colors.accentLight} />
+                      <Text style={styles.wodScheduleBtnText}>Schedule</Text>
+                    </TouchableOpacity>
                   )}
-                  <TouchableOpacity
-                    style={styles.wodScheduleBtn}
-                    activeOpacity={0.85}
-                    onPress={handleScheduleSession}
-                  >
-                    <Ionicons name="calendar-outline" size={17} color={colors.accentLight} />
-                    <Text style={styles.wodScheduleBtnText}>Schedule</Text>
-                  </TouchableOpacity>
                 </View>
               </TouchableOpacity>
             )}
           </View>
           </View>
         </View>
+      )}
+
+      {!error && isFirstSession && lesson && !programComplete && (
+        <TouchableOpacity
+          style={styles.choosePackLink}
+          activeOpacity={0.7}
+          onPress={() => {
+            trackPackCtaClicked({
+              program_id: lesson.program_id ?? null,
+              program_title: lesson.program_title ?? null,
+              coach_name: lesson.coach?.name ?? null,
+              action: 'browse_other',
+              source_screen: 'home',
+            });
+            openLibraryTab();
+          }}
+        >
+          <Text style={styles.choosePackLinkText}>Not feeling this one? </Text>
+          <Text style={styles.choosePackLinkAction}>Choose another pack</Text>
+        </TouchableOpacity>
       )}
 
       {!error && !programComplete && lesson && lastWod && lastWod.id !== lesson.id && (
@@ -1455,6 +1758,7 @@ export default function HomeScreen() {
       )}
 
       {/* Today's Focus — lightweight pre-session note */}
+      {!isFirstSession && (
       <View
         ref={journalCardRef}
         style={styles.journalCard}
@@ -1505,10 +1809,11 @@ export default function HomeScreen() {
           )}
         </View>
       </View>
+      )}
 
       {/* Featured programs — tap a row (or "Explore the full library") to browse programs */}
-      {recPrograms === null && <MoreProgramsSkeleton />}
-      {recPrograms !== null && recPrograms.length > 0 && (
+      {recPrograms === null && !isFirstSession && <MoreProgramsSkeleton />}
+      {recPrograms !== null && recPrograms.length > 0 && !isFirstSession && (
         <View style={styles.moreProgramsCard}>
           <Text style={styles.moreProgramsHeader}>Featured programs:</Text>
           {recPrograms.map((p) => (
@@ -1516,7 +1821,7 @@ export default function HomeScreen() {
               key={p.id}
               style={styles.programRow}
               activeOpacity={0.85}
-              onPress={goToLibrary}
+              onPress={() => goToLibrary()}
             >
               <View style={styles.programRowAvatar}>
                 {coachAvatarSource(p.coach_avatar_url, p.coach_name) ? (
@@ -1544,7 +1849,7 @@ export default function HomeScreen() {
           <TouchableOpacity
             style={styles.exploreLibraryBtn}
             activeOpacity={0.85}
-            onPress={goToLibrary}
+            onPress={() => goToLibrary()}
           >
             <Text style={styles.exploreLibraryBtnText}>Explore the full library</Text>
           </TouchableOpacity>
@@ -1564,29 +1869,11 @@ export default function HomeScreen() {
 
     </ScrollView>
 
-    <Modal visible={showFreebieModal} transparent animationType="none">
-      <Animated.View style={[styles.freebieOverlay, { opacity: freebieOpacity }]}>
-        <Animated.View style={[styles.freebieCard, { transform: [{ scale: freebieScale }] }]}>
-          <View style={styles.freebieIconWrap}>
-            <Ionicons name="shield-checkmark" size={48} color="#f59e0b" />
-          </View>
-          <Text style={styles.freebieTitle}>Streak saved!</Text>
-          <Text style={styles.freebieSub}>
-            You missed yesterday, but your{' '}
-            <Text style={{ color: '#f59e0b', fontWeight: '700' }}>
-              {streak?.current_streak ?? 0} day streak
-            </Text>
-            {' '}is still alive.
-          </Text>
-          <Text style={styles.freebieNote}>
-            This is your one free pass — don{"'"}t let it happen again.
-          </Text>
-          <TouchableOpacity style={styles.freebieBtn} onPress={dismissFreebie}>
-            <Text style={styles.freebieBtnText}>Let{"'"}s Go</Text>
-          </TouchableOpacity>
-        </Animated.View>
-      </Animated.View>
-    </Modal>
+    <StreakFreezeSavedModal
+      visible={showFreebieModal}
+      streakCount={streak?.current_streak ?? 0}
+      onClose={dismissFreebie}
+    />
 
     <Modal visible={showPushPrompt} transparent animationType="fade">
       <View style={styles.pushPromptOverlay}>
@@ -1621,12 +1908,39 @@ export default function HomeScreen() {
     <ReferralPopup
       visible={showReferralPopup}
       cadence={referralCadence}
+      variant={referralVariant}
+      packTitle={referralPackTitle}
       onInvite={() => {
         setShowReferralPopup(false);
+        armReferralAutoshare();
         router.push('/referral' as any);
       }}
       onDismiss={() => setShowReferralPopup(false)}
     />
+
+    <StreakSheet
+      visible={streakSheetVisible}
+      onClose={() => setStreakSheetVisible(false)}
+      currentStreak={streak?.current_streak ?? 0}
+      longestStreak={streak?.longest_streak ?? 0}
+      totalLessons={typeof progress?.total_completions === 'number' ? progress.total_completions : null}
+      recentActiveDates={streak?.recent_active_dates ?? []}
+      freezeAvailable={streakFreezeIsAvailable(streak)}
+      freezeResetsOn={streak?.streak_freeze_resets_on ?? null}
+    />
+
+    {goalPromptMode && (
+      <GoalDatePrompt
+        visible
+        mode={goalPromptMode}
+        initialDate={competitionDate}
+        initialDetails={goalDetails}
+        defaultSports={profileSports}
+        onSave={saveGoalDate}
+        onDebriefSubmit={saveGoalDebriefJournal}
+        onClose={() => setGoalPromptMode(null)}
+      />
+    )}
 
     {schedulePickerVisible && (
       <Modal visible transparent animationType="fade" onRequestClose={() => setSchedulePickerVisible(false)}>
@@ -1752,6 +2066,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-around',
     marginBottom: 36,
+  },
+  choosePackLink: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 12,
+    marginTop: -4,
+  },
+  choosePackLinkText: {
+    fontSize: 14,
+    color: colors.textMuted,
+  },
+  choosePackLinkAction: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.accentLight,
   },
   workoutCardOuter: {
     borderRadius: 24,
@@ -1941,6 +2271,34 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.white,
     letterSpacing: 0.2,
+  },
+  wodBeginBtnGlow: {
+    shadowColor: colors.accent,
+    shadowOpacity: 0.55,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 0 },
+  },
+  wodBadge: {
+    position: 'absolute',
+    left: 16,
+    bottom: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.accent,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  wodBadgeText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.white,
+    letterSpacing: 1,
   },
   wodScheduleBtn: {
     flex: 1,
@@ -2317,67 +2675,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '500',
   },
-  freebieOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.85)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: spacing.xl,
-  },
-  freebieCard: {
-    backgroundColor: colors.surface,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.xl,
-    alignItems: 'center',
-    width: '100%',
-  },
-  freebieIconWrap: {
-    width: 88,
-    height: 88,
-    borderRadius: 44,
-    backgroundColor: 'rgba(245, 158, 11, 0.1)',
-    borderWidth: 1,
-    borderColor: 'rgba(245, 158, 11, 0.2)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.lg,
-  },
-  freebieTitle: {
-    fontSize: 26,
-    fontWeight: '800',
-    color: colors.white,
-    marginBottom: spacing.sm,
-  },
-  freebieSub: {
-    fontSize: 16,
-    color: colors.textSecondary,
-    textAlign: 'center',
-    lineHeight: 24,
-    marginBottom: spacing.md,
-  },
-  freebieNote: {
-    fontSize: 14,
-    color: colors.textMuted,
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: spacing.xl,
-    fontStyle: 'italic',
-  },
-  freebieBtn: {
-    backgroundColor: colors.accent,
-    borderRadius: 14,
-    paddingVertical: 16,
-    paddingHorizontal: 48,
-    alignItems: 'center',
-  },
-  freebieBtnText: {
-    color: colors.white,
-    fontSize: 16,
-    fontWeight: '700',
-  },
-
   // Push notification pre-permission prompt
   pushPromptOverlay: {
     flex: 1,

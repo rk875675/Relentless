@@ -20,10 +20,20 @@ import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/dat
 import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAuth } from '@/lib/auth-context';
 import { apiFetch } from '@/lib/api';
 import { getCached, setCached, bustCache } from '@/lib/api-cache';
+import { calendarDaysUntilYmd, getDeviceLocalCalendarYmd } from '@/lib/device-calendar';
+import GoalDatePrompt from '@/components/GoalDatePrompt';
+import StreakSheet from '@/components/StreakSheet';
+import { streakFreezeIsAvailable } from '@/lib/streak-freeze';
+import {
+  emptyGoalDetails,
+  loadGoalDetails,
+  saveGoalDetails,
+  type GoalDetails,
+} from '@/lib/goal-date-prompt-state';
 import { colors, spacing, TAB_BAR_CLEARANCE } from '@/lib/theme';
 import {
   MAX_OTHER_SPORT_LEN,
@@ -34,7 +44,9 @@ import {
   parseSports,
 } from '@/lib/sport-presets';
 import { SUPERWALL_ENABLED } from '@/lib/superwall-config';
-import { restorePurchasesViaStoreKit } from '@/lib/iap-restore';
+import { restoreFailureMessage, restorePurchasesViaStoreKit } from '@/lib/iap-restore';
+import { PromoCodeSheet } from '@/components/PromoCodeSheet';
+import type { PromoCodeType } from '@/lib/promo-codes';
 import { isReferralEnabled } from '@/lib/referral';
 import { trackReferralProfileCtaTapped } from '@/lib/referral-analytics';
 import { supabase } from '@/lib/supabase';
@@ -57,6 +69,10 @@ type Streak = {
   current_streak: number;
   longest_streak: number;
   last_activity_date: string | null;
+  freebie_used?: boolean;
+  streak_freeze_available?: boolean;
+  streak_freeze_resets_on?: string | null;
+  recent_active_dates?: string[];
 };
 
 type ProgressSummary = {
@@ -106,12 +122,50 @@ export default function ProfileScreen() {
   const [nameSaving, setNameSaving] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [pushRemindersEnabled, setPushRemindersEnabled] = useState(false);
   const [pushRemindersBusy, setPushRemindersBusy] = useState(false);
   const [devToolsVisible, setDevToolsVisible] = useState(false);
   const [profileStatsError, setProfileStatsError] = useState('');
   const [profileStatsLoading, setProfileStatsLoading] = useState(false);
   const [referralVisible, setReferralVisible] = useState(false);
+  const [promoSheetVisible, setPromoSheetVisible] = useState(false);
+  const [streakSheetVisible, setStreakSheetVisible] = useState(false);
+  const [goalEditorMode, setGoalEditorMode] = useState<'setup' | 'edit' | null>(null);
+  const [goalDetails, setGoalDetails] = useState<GoalDetails>(() => emptyGoalDetails());
+  const profileSports = (sport ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const goalDaysLeft = (() => {
+    const diff = calendarDaysUntilYmd(competitionDate);
+    return diff != null && diff >= 0 ? diff : null;
+  })();
+
+  // Same editor as Home's goal pill (setup when no upcoming date, else edit).
+  const openGoalEditor = useCallback(() => {
+    const userId = session?.user?.id;
+    if (!userId || goalEditorMode) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    void (async () => {
+      const details = await loadGoalDetails(userId);
+      setGoalDetails(details ?? emptyGoalDetails());
+      const hasUpcoming = competitionDate != null && competitionDate >= getDeviceLocalCalendarYmd();
+      setGoalEditorMode(hasUpcoming ? 'edit' : 'setup');
+    })();
+  }, [competitionDate, goalEditorMode, session?.user?.id]);
+
+  const saveGoalDate = useCallback(
+    async (ymd: string | null, details: GoalDetails): Promise<string | null> => {
+      const err = await updateCompetitionDate(ymd);
+      const userId = session?.user?.id;
+      if (!err && userId) {
+        const next = ymd ? details : emptyGoalDetails(details.sports);
+        setGoalDetails(next);
+        void saveGoalDetails(userId, next);
+      }
+      return err;
+    },
+    [session?.user?.id, updateCompetitionDate],
+  );
 
   useEffect(() => {
     if (isDevAccount) setDevToolsVisible(true);
@@ -320,15 +374,7 @@ export default function ProfileScreen() {
         await refreshUserState().catch(() => {});
         Alert.alert('Subscription restored', 'Your purchase has been restored to this account.');
       } else {
-        const message =
-          res.reason === 'no_purchases' || res.reason === 'no_original_tx_id'
-            ? 'No active subscription was found on this Apple ID.'
-            : res.reason === 'unsupported_platform'
-              ? 'Restore is only available on iOS.'
-              : res.reason === 'sdk_unavailable'
-                ? 'Restore is unavailable in this build. Please try again from a release build.'
-                : 'Could not verify your purchase. Please check your connection and try again.';
-        Alert.alert('Restore purchases', message);
+        Alert.alert('Restore purchases', restoreFailureMessage(res));
       }
     } catch (err) {
       console.warn('[Profile] Restore purchases failed', err);
@@ -340,6 +386,20 @@ export default function ProfileScreen() {
 
   const handleManageSubscription = () => {
     Linking.openURL('https://apps.apple.com/account/subscriptions');
+  };
+
+  const handlePromoRedeemed = (_kind?: 'apple', promoType?: PromoCodeType) => {
+    setPromoSheetVisible(false);
+    void refreshUserState().catch(() => {});
+    if (promoType !== 'lifetime') return;
+    Alert.alert(
+      'Lifetime access is on this account',
+      'Your lessons and journal stay here. If you have an App Store subscription, cancel it so Apple does not bill you again.',
+      [
+        { text: 'Not now', style: 'cancel' },
+        { text: 'Manage Subscription', onPress: handleManageSubscription },
+      ],
+    );
   };
 
   const handleRateApp = () => {
@@ -365,18 +425,24 @@ export default function ProfileScreen() {
     }
   };
 
+  const closeDeleteConfirm = () => {
+    if (deleteBusy) return;
+    setDeleteConfirmVisible(false);
+    setDeleteConfirmText('');
+  };
+
   const handleDeleteAccount = () => {
     if (deleteBusy) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    Alert.alert(
-      'Delete your account?',
-      'This will permanently delete all your data and cannot be undone.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: () => { void performAccountDeletion(); } },
-      ],
-      { cancelable: true },
-    );
+    setDeleteConfirmText('');
+    setDeleteConfirmVisible(true);
+  };
+
+  const confirmDeleteAccount = () => {
+    if (deleteBusy || deleteConfirmText !== 'DELETE') return;
+    setDeleteConfirmVisible(false);
+    setDeleteConfirmText('');
+    void performAccountDeletion();
   };
 
   const handleDevSetDay = async (day: number) => {
@@ -402,7 +468,7 @@ export default function ProfileScreen() {
   const sportPickCanSave = canSaveSports(sportPickSelected, sportPickOther);
 
   const daysUntilCompetition = competitionDate
-    ? Math.ceil((new Date(competitionDate + 'T00:00:00').getTime() - Date.now()) / (1000 * 60 * 60 * 24))
+    ? calendarDaysUntilYmd(competitionDate)
     : null;
   const showCountdown = daysUntilCompetition != null && daysUntilCompetition > 0;
 
@@ -432,9 +498,36 @@ export default function ProfileScreen() {
         <Pressable onPress={handleBrandTap}>
           <Text style={styles.brand}>RELENTLESS</Text>
         </Pressable>
-        <View style={styles.streakPill}>
-          <Text style={styles.streakNum}>{streak?.current_streak ?? 0}</Text>
-          <Ionicons name="flame" size={16} color="#f59e0b" />
+        <View style={styles.headerRight}>
+          <TouchableOpacity
+            style={styles.countdownPill}
+            activeOpacity={0.8}
+            onPress={openGoalEditor}
+            accessibilityRole="button"
+            accessibilityLabel={goalDaysLeft != null ? `${goalDaysLeft} days to go. Edit goal` : 'Set a goal date'}
+          >
+            <MaterialCommunityIcons
+              name="bullseye-arrow"
+              size={17}
+              color={goalDaysLeft != null ? colors.accentLight : colors.textMuted}
+            />
+            <Text style={[styles.countdownText, goalDaysLeft != null && { color: colors.accentLight }]}>
+              {goalDaysLeft != null ? `${goalDaysLeft}d` : '—'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.streakPill}
+            activeOpacity={0.8}
+            onPress={() => {
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              setStreakSheetVisible(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="View your streak"
+          >
+            <Text style={styles.streakNum}>{streak?.current_streak ?? 0}</Text>
+            <Ionicons name="flame" size={16} color="#f59e0b" />
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -635,6 +728,14 @@ export default function ProfileScreen() {
           label="Manage Subscription"
           chevron
           onPress={handleManageSubscription}
+        />
+        <ProfileRow
+          icon="pricetag-outline"
+          label="Have a code?"
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setPromoSheetVisible(true);
+          }}
           last
         />
       </View>
@@ -710,7 +811,7 @@ export default function ProfileScreen() {
         <Text style={styles.signOutText}>Sign Out</Text>
       </TouchableOpacity>
 
-      {/* Delete account — slightly stronger than sign out; confirmation stays in Alert */}
+      {/* Delete account — typed DELETE, then Confirm, before the API call */}
       <TouchableOpacity
         style={[styles.deleteAccountBtn, deleteBusy && styles.deleteAccountBtnBusy]}
         onPress={handleDeleteAccount}
@@ -811,6 +912,67 @@ export default function ProfileScreen() {
                 onPress={() => void persistSport()}
               >
                 <Text style={styles.dateSaveText}>{sportSaving ? 'Saving…' : 'Save'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+    )}
+
+    {deleteConfirmVisible && (
+      <Modal
+        visible
+        transparent
+        animationType="fade"
+        onRequestClose={closeDeleteConfirm}
+      >
+        <KeyboardAvoidingView
+          style={styles.sportOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          pointerEvents="box-none"
+        >
+          <Pressable
+            style={styles.trackBackdrop}
+            accessibilityRole="button"
+            accessibilityLabel="Close delete confirmation"
+            onPress={closeDeleteConfirm}
+          />
+          <View style={styles.sportSheet}>
+            <Text style={styles.sportSheetTitle}>Delete your account?</Text>
+            <Text style={styles.sportSheetBody}>
+              This permanently deletes all your data and cannot be undone. Type DELETE in all caps, then tap Confirm.
+            </Text>
+            <TextInput
+              style={styles.sportOtherInput}
+              placeholder="DELETE"
+              placeholderTextColor={colors.textMuted}
+              value={deleteConfirmText}
+              onChangeText={setDeleteConfirmText}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              autoFocus
+              editable={!deleteBusy}
+              accessibilityLabel="Type DELETE to confirm"
+            />
+            <View style={styles.sportActions}>
+              <TouchableOpacity
+                style={styles.dateClearBtn}
+                disabled={deleteBusy}
+                onPress={closeDeleteConfirm}
+              >
+                <Text style={styles.deleteConfirmCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.deleteConfirmBtn,
+                  (deleteConfirmText !== 'DELETE' || deleteBusy) && styles.dateSaveBtnDisabled,
+                ]}
+                disabled={deleteConfirmText !== 'DELETE' || deleteBusy}
+                onPress={confirmDeleteAccount}
+                accessibilityRole="button"
+                accessibilityLabel="Confirm delete account"
+              >
+                <Text style={styles.dateSaveText}>Confirm</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -937,6 +1099,34 @@ export default function ProfileScreen() {
           }}
         />
       )
+    )}
+    <PromoCodeSheet
+      visible={promoSheetVisible}
+      creatorOnly
+      onClose={() => setPromoSheetVisible(false)}
+      onRedeemed={handlePromoRedeemed}
+      onValidatedPreAuth={() => setPromoSheetVisible(false)}
+    />
+    <StreakSheet
+      visible={streakSheetVisible}
+      onClose={() => setStreakSheetVisible(false)}
+      currentStreak={streak?.current_streak ?? 0}
+      longestStreak={streak?.longest_streak ?? 0}
+      totalLessons={totalCompletions}
+      recentActiveDates={streak?.recent_active_dates ?? []}
+      freezeAvailable={streakFreezeIsAvailable(streak)}
+      freezeResetsOn={streak?.streak_freeze_resets_on ?? null}
+    />
+    {goalEditorMode && (
+      <GoalDatePrompt
+        visible
+        mode={goalEditorMode}
+        initialDate={competitionDate}
+        initialDetails={goalDetails}
+        defaultSports={profileSports}
+        onSave={saveGoalDate}
+        onClose={() => setGoalEditorMode(null)}
+      />
     )}
     </>
   );
@@ -1078,6 +1268,28 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '700',
     color: colors.textPrimary,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  countdownPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.surface,
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  countdownText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textMuted,
+    letterSpacing: 0.5,
   },
 
   // Identity Hero
@@ -1426,6 +1638,17 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '500',
     color: colors.error,
+  },
+  deleteConfirmBtn: {
+    backgroundColor: colors.error,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 32,
+  },
+  deleteConfirmCancelText: {
+    fontSize: 15,
+    fontWeight: '500',
+    color: colors.textSecondary,
   },
   dateSaveBtn: {
     backgroundColor: colors.accent,
