@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { loadOnboardingAnswers } from '@/lib/onboarding-local-state';
 import { postGrantJournalWithRetry } from '@/lib/pending-grant-journal';
 import { trackSignupCompleted } from '@/lib/lifecycle-analytics';
+import { logMetaCompletedRegistration } from '@/lib/meta-events';
 import { trackOnboardingCompleted } from '@/lib/onboarding-analytics';
 import { trackPackActivated } from '@/lib/core-analytics';
 import { ONBOARDING_PROGRESS } from '@/lib/onboarding-progress';
@@ -45,6 +46,7 @@ export function runOnboardingCompletionExtras(userId: string): void {
         .catch(() => {});
 
       trackSignupCompleted({ post_paywall: true });
+      logMetaCompletedRegistration();
       trackOnboardingCompleted({
         step_key: 'signup',
         step_index: ONBOARDING_PROGRESS.sportSelection + 2,
