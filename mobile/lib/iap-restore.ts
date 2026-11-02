@@ -134,6 +134,59 @@ export function restoreFailureMessage(
   return 'We found your App Store subscription, but could not activate it on this account. Please try again. If this keeps happening, contact support.';
 }
 
+export type ActiveDevicePurchase = {
+  originalTransactionId: string;
+  signedTransactionInfo?: string;
+  expiresAt: number;
+};
+
+/**
+ * The newest subscription on this Apple ID whose StoreKit expiry is still in
+ * the future, or null. Lets a device that bought before creating an account
+ * (then quit) resume at signup on its next launch instead of a dead paywall.
+ * Expiry is required so sticky expired sandbox receipts never qualify.
+ * Bounded: StoreKit can stall, and this runs on cold start.
+ */
+export async function findActiveDevicePurchase(timeoutMs = 4000): Promise<ActiveDevicePurchase | null> {
+  if (Platform.OS !== 'ios') return null;
+  const iap = loadExpoIap();
+  if (!iap) return null;
+  const lookup = (async (): Promise<ActiveDevicePurchase | null> => {
+    await iap.initConnection();
+    const purchases = (await iap.getAvailablePurchases()) as unknown as IosPurchaseLike[];
+    if (!Array.isArray(purchases)) return null;
+    const now = Date.now();
+    const active = purchases
+      .filter(
+        (p) =>
+          typeof p.originalTransactionIdentifierIOS === 'string' &&
+          p.originalTransactionIdentifierIOS.length > 0 &&
+          typeof p.expirationDateIOS === 'number' &&
+          p.expirationDateIOS > now,
+      )
+      .sort((a, b) => (b.expirationDateIOS ?? 0) - (a.expirationDateIOS ?? 0))[0];
+    if (!active?.originalTransactionIdentifierIOS) return null;
+    const jws =
+      (typeof active.purchaseToken === 'string' && active.purchaseToken) ||
+      (typeof active.signedTransactionInfo === 'string' && active.signedTransactionInfo) ||
+      (typeof active.jwsRepresentation === 'string' && active.jwsRepresentation) ||
+      undefined;
+    return {
+      originalTransactionId: active.originalTransactionIdentifierIOS,
+      signedTransactionInfo: jws,
+      expiresAt: active.expirationDateIOS as number,
+    };
+  })();
+  try {
+    return await Promise.race([
+      lookup,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
 export type FetchJwsResult = {
   originalTransactionId: string;
   signedTransactionInfo: string;

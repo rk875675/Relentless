@@ -28,9 +28,13 @@ import {
 } from '@/lib/superwall-config';
 import { SubscriptionLegalDisclosure } from '@/components/onboarding/SubscriptionLegalDisclosure';
 import { PromoCodeSheet } from '@/components/PromoCodeSheet';
-import { restoreFailureMessage, restorePurchasesViaStoreKit } from '@/lib/iap-restore';
+import { findActiveDevicePurchase, restoreFailureMessage, restorePurchasesViaStoreKit } from '@/lib/iap-restore';
 import { clearPaywallResumeFlag, saveOnboardingProgress } from '@/lib/onboarding-local-state';
-import { clearTrustedPaywallPurchase, subscribeTrustedPaywallPurchase } from '@/lib/trusted-paywall-purchase';
+import {
+  clearTrustedPaywallPurchase,
+  emitTrustedPaywallPurchase,
+  subscribeTrustedPaywallPurchase,
+} from '@/lib/trusted-paywall-purchase';
 import { isReferralEnabled, reconcileReferralPurchase } from '@/lib/referral';
 import {
   loadPendingAppleOfferCode,
@@ -498,20 +502,24 @@ export function PaywallSuperwall({ sport, competitionDate }: PaywallSuperwallPro
   const handleRestore = () => {
     if (isRestoring || isOpening) return;
     if (!session) {
-      Alert.alert(
-        'Sign in to restore',
-        'Restore purchases requires an existing account. Please sign in first.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Sign In',
-            onPress: () => {
-              markInAppAuthHubEntry();
-              router.push({ pathname: '/(auth)' as any, params: { from: 'app' } });
-            },
-          },
-        ],
-      );
+      // No account yet, but this Apple ID may already own the subscription
+      // (bought, then quit before signup). Signup's post-paywall verification
+      // attaches it to the account that gets created; the server still decides.
+      if (!acquireLock()) return;
+      setIsRestoring(true);
+      void findActiveDevicePurchase()
+        .then((purchase) => {
+          if (purchase) {
+            emitTrustedPaywallPurchase({
+              originalTransactionId: purchase.originalTransactionId,
+              signedTransactionInfo: purchase.signedTransactionInfo,
+            });
+            navigateToSignup();
+            return;
+          }
+          promptSignInToRestore();
+        })
+        .finally(() => setIsRestoring(false));
       return;
     }
     if (!acquireLock()) return;
@@ -534,6 +542,23 @@ export function PaywallSuperwall({ sport, competitionDate }: PaywallSuperwallPro
         setIsRestoring(false);
       }
     })();
+  };
+
+  const promptSignInToRestore = () => {
+    Alert.alert(
+      'Sign in to restore',
+      'Restore purchases requires an existing account. Please sign in first.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Sign In',
+          onPress: () => {
+            markInAppAuthHubEntry();
+            router.push({ pathname: '/(auth)' as any, params: { from: 'app' } });
+          },
+        },
+      ],
+    );
   };
 
   const continueDisabled = isOpening;

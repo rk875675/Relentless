@@ -3,6 +3,20 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 const KEY = '@relentless/onboarding_progress';
 const SCREEN_KEY = '@relentless/onboarding_screen';
 const ANSWERS_KEY = '@relentless/onboarding_answers';
+/** Survives sign-out on purpose: it marks that a subscription here already has an account. */
+const DEVICE_HAD_ACCOUNT_KEY = '@relentless/device_had_account';
+
+export async function markDeviceHadAccount(): Promise<void> {
+  await AsyncStorage.setItem(DEVICE_HAD_ACCOUNT_KEY, '1').catch(() => {});
+}
+
+export async function deviceHadAccount(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(DEVICE_HAD_ACCOUNT_KEY)) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export type OnboardingAnswers = {
   intakeAnswers?: (string | null)[];

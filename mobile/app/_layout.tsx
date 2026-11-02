@@ -18,6 +18,7 @@ import { setPendingConfirmUrl } from '@/lib/confirm-link-store';
 import { credentialOf, isAuthLinkAlreadyHandled } from '@/lib/auth-link-dedupe';
 import { clearInAppAuthHubEntry, takeInAppAuthHubEntry } from '@/lib/auth-hub-entry';
 import { clearOnboardingProgress, loadOnboardingProgress } from '@/lib/onboarding-local-state';
+import { pendingSignupResumeForPurchase } from '@/lib/pending-paywall-resume';
 import { prefetchHomeData } from '@/lib/api-cache';
 import { markAppReady } from '@/lib/app-intro';
 import { initMetaOnce } from '@/lib/meta-events';
@@ -122,7 +123,17 @@ function RouteGuard() {
   }, [router]);
 
   const redirectToPaywallOrWelcome = (fallbackToWelcome: boolean) =>
-    loadOnboardingProgress().then((saved) => {
+    loadOnboardingProgress().then(async (saved) => {
+      // Paid on this device but never finished signup (app killed after the
+      // Apple sheet, or quit at signup): resume at signup so the purchase gets
+      // an account. Signed-in users never reach this helper without a session.
+      if (!session) {
+        const signupResume = await pendingSignupResumeForPurchase().catch(() => null);
+        if (signupResume) {
+          router.replace(signupResume as any);
+          return;
+        }
+      }
       if (saved?.reachedPaywall) {
         router.replace({
           pathname: '/(onboarding)/paywall' as any,

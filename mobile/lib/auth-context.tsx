@@ -10,8 +10,9 @@ import { openAuthSessionWithTimeout } from './oauth-open-auth-session';
 import { bustCache } from './api-cache';
 import { clearPendingGainDeltas } from './pending-deltas';
 import { clearLessonCompletedForReferral } from './referral-popup-state';
+import { clearTrustedPaywallPurchase } from './trusted-paywall-purchase';
 import { setApiToken } from './api';
-import { clearOnboardingProgress } from './onboarding-local-state';
+import { clearOnboardingProgress, markDeviceHadAccount } from './onboarding-local-state';
 import { flushPendingGrantJournal } from './pending-grant-journal';
 import { runOnboardingCompletionExtras } from './onboarding-completion-extras';
 import { restorePurchasesViaStoreKit } from './iap-restore';
@@ -320,6 +321,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     return () => sub.remove();
   }, [session?.user?.id, fetchUserState]);
+
+  useEffect(() => {
+    if (session?.user?.id) void markDeviceHadAccount();
+  }, [session?.user?.id]);
 
   useEffect(() => {
     supabase.auth.getSession().then(async ({ data: { session: s } }) => {
@@ -755,6 +760,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     bustCache();
     clearPendingGainDeltas();
     clearLessonCompletedForReferral();
+    clearTrustedPaywallPurchase();
     // Local-scope sign out clears persisted session synchronously and fires
     // onAuthStateChange immediately. The default scope ('global') waits on a
     // network round-trip to revoke the refresh token, which is the lag the

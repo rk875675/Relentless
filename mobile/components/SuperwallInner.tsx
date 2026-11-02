@@ -346,6 +346,12 @@ function SuperwallPurchaseSync() {
               });
             });
           }
+        } else if (transactionInFlight.current && oid) {
+          // The user tapped a plan their Apple ID already owns, so StoreKit
+          // returned it without a sheet. Never grant locally: signup's
+          // post-paywall verification must confirm it with the server.
+          if (__DEV__) console.log('[Superwall][alreadyOwned]', name, 'verifying with server');
+          emitTrustedPaywallPurchase({ originalTransactionId: oid, signedTransactionInfo: signedTx });
         } else if (__DEV__) {
           console.log('[Superwall][purchaseIgnored]', name, 'without Apple sheet');
         }

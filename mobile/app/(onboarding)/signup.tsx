@@ -31,7 +31,7 @@ import { syncSubscriptionWithBackend } from '@/lib/purchases-sync';
 import { supabase } from '@/lib/supabase';
 import { LEGAL_PRIVACY_POLICY_URL, LEGAL_TERMS_OF_USE_URL } from '@/lib/legal-urls';
 import { colors, spacing } from '@/lib/theme';
-import { getLastTrustedPaywallPurchase } from '@/lib/trusted-paywall-purchase';
+import { clearTrustedPaywallPurchase, getLastTrustedPaywallPurchase } from '@/lib/trusted-paywall-purchase';
 import { InlineErrorCard } from '@/components/InlineErrorCard';
 
 /**
@@ -433,6 +433,9 @@ export default function OnboardingSignupScreen() {
       if (sportTrim) updateSport(sportTrim).catch(() => {});
       refreshUserState().catch(() => {});
       clearOnboardingProgress().catch(() => {});
+      // The purchase is attached to this account now; drop the resume marker
+      // so a later cold start does not route back to signup.
+      clearTrustedPaywallPurchase();
       onboardingCompletedFiredRef.current = true;
     } catch (e) {
       clearTimeout(forceNavigateTimer);
