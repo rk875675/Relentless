@@ -440,6 +440,9 @@ verify_jwt = false
 [functions.retention-emails]
 verify_jwt = false
 
+[functions.email-sequences]
+verify_jwt = false
+
 # [edge_runtime.secrets]
 # secret_key = "env(SECRET_VALUE)"
 

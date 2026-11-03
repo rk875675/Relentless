@@ -48,6 +48,7 @@ type EntitlementCandidate = {
   user_id: string;
   product_id: string | null;
   expires_at: string | null;
+  auto_renew_status: number | null;
 };
 
 type EmailSendResult =
@@ -128,11 +129,15 @@ Deno.serve(async (req) => {
   const now = new Date();
   const maxExpiresAt = addHours(now, 72);
 
+  // auto_renew_status 0 means the trial was canceled. Those people get the
+  // trial-cancel sequence instead. Keep null: PostgREST .neq() is SQL <>,
+  // which also drops unknown renewal state.
   const { data, error } = await supabase
     .from("entitlements")
-    .select("user_id, product_id, expires_at")
+    .select("user_id, product_id, expires_at, auto_renew_status")
     .eq("status", "trial")
     .in("product_id", [PRODUCT_IDS.monthly, PRODUCT_IDS.annual, PRODUCT_IDS.monthlyB, PRODUCT_IDS.annualB])
+    .or("auto_renew_status.is.null,auto_renew_status.neq.0")
     .gt("expires_at", now.toISOString())
     .lte("expires_at", maxExpiresAt.toISOString())
     .order("expires_at", { ascending: true })
@@ -215,6 +220,7 @@ function toReminderCandidate(
   now: Date,
 ): ReminderCandidate | null {
   if (!candidate.product_id || !candidate.expires_at) return null;
+  if (candidate.auto_renew_status === 0) return null;
   if (!isReminderProduct(candidate.product_id)) return null;
 
   const expiresAt = new Date(candidate.expires_at);
