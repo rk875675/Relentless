@@ -12,6 +12,8 @@ const PRODUCT_IDS = {
   annual: "com.relentless.annual",
   monthlyB: "com.relentless.monthly.b",
   annualB: "com.relentless.annual.b",
+  // $59.99 annual with a 3-day trial. Sold beside annual.b in a paywall split.
+  annualC: "com.relentless.annual.c",
 } as const;
 
 const REMINDER_WINDOWS = {
@@ -34,6 +36,13 @@ const REMINDER_WINDOWS = {
     reminderType: "annual_trial_day_5",
     minHoursBeforeExpiration: 24,
     maxHoursBeforeExpiration: 72,
+  },
+  // Same last-36-hours window as the 3-day monthly trial. The 7-day window
+  // (24–72h left) would send this on day 1, because the whole trial is 72h.
+  [PRODUCT_IDS.annualC]: {
+    reminderType: "annual_trial_day_2",
+    minHoursBeforeExpiration: 0,
+    maxHoursBeforeExpiration: 36,
   },
 } as const;
 
@@ -136,7 +145,13 @@ Deno.serve(async (req) => {
     .from("entitlements")
     .select("user_id, product_id, expires_at, auto_renew_status")
     .eq("status", "trial")
-    .in("product_id", [PRODUCT_IDS.monthly, PRODUCT_IDS.annual, PRODUCT_IDS.monthlyB, PRODUCT_IDS.annualB])
+    .in("product_id", [
+      PRODUCT_IDS.monthly,
+      PRODUCT_IDS.annual,
+      PRODUCT_IDS.monthlyB,
+      PRODUCT_IDS.annualB,
+      PRODUCT_IDS.annualC,
+    ])
     .or("auto_renew_status.is.null,auto_renew_status.neq.0")
     .gt("expires_at", now.toISOString())
     .lte("expires_at", maxExpiresAt.toISOString())
@@ -248,7 +263,8 @@ function isReminderProduct(productId: string): productId is ProductId {
     productId === PRODUCT_IDS.monthly ||
     productId === PRODUCT_IDS.annual ||
     productId === PRODUCT_IDS.monthlyB ||
-    productId === PRODUCT_IDS.annualB
+    productId === PRODUCT_IDS.annualB ||
+    productId === PRODUCT_IDS.annualC
   );
 }
 
@@ -361,7 +377,9 @@ async function sendReminderEmail(args: {
 }
 
 function buildReminderEmail(productId: ProductId, expiresAt: string, fromEmail: string) {
-  const isAnnual = productId === PRODUCT_IDS.annual || productId === PRODUCT_IDS.annualB;
+  const isAnnual = productId === PRODUCT_IDS.annual ||
+    productId === PRODUCT_IDS.annualB ||
+    productId === PRODUCT_IDS.annualC;
   const planLabel = isAnnual ? "annual" : "monthly";
   const renewalText = isAnnual ? "your annual plan starts" : "your monthly plan starts";
   const formattedDate = new Intl.DateTimeFormat("en-US", {

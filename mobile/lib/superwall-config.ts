@@ -41,6 +41,7 @@ export const STOREKIT_PRODUCT_IDS = {
   annual: 'com.relentless.annual',
   monthlyB: 'com.relentless.monthly.b',
   annualB: 'com.relentless.annual.b',
+  annualC: 'com.relentless.annual.c',
 } as const;
 
 const isNativeMobile = Platform.OS === 'ios' || Platform.OS === 'android';
