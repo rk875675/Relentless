@@ -20,6 +20,10 @@ Each is shown twice: lesson 3 not started, and today done.
 
 The home screens and course drawings are generated. Edit `build-road.mjs`, then run `node build-road.mjs` from this folder; it rewrites only the `gen:` blocks in `index.html`.
 
+## Travel models (the app's travelling Road)
+
+`node export-travel.mjs` writes `mobile/components/road/travel/models/{marathon,track,xc}.ts` (static art as SVG, road geometry sampled per row, the day -> row mapping of `travel-prototype.html`, repeating paint/props, the finish band) and renders the static backgrounds to `png-travel/bg-*.png`. `node verify-travel.mjs [course] [--days 0,3,12,25] [--no-meet] [--sweep]` runs the app's TypeScript engine against a mock Skia that writes SVG and renders full frames to `png-travel/frame-*.png` (no device needed). `parts-travel/*-travel.mjs` hold the per-course split into static and moving art.
+
 ## More screens
 
 1. What do you run?
