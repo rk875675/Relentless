@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/lib/auth-context';
 import { bustCache } from '@/lib/api-cache';
 import { colors } from '@/lib/theme';
+import { writeRoadWidget } from '@/lib/widget-snapshot';
 import { devResetRoad } from '@/lib/road/api';
 import { refreshRoad, useRoadState } from '@/lib/road/state';
 import { useRoadHeaderStats } from '@/lib/road/use-header-stats';
@@ -49,9 +50,9 @@ function RoadHomeSkeleton() {
 function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { session } = useAuth();
+  const { session, hasPremiumAccess, isOptimisticGrant } = useAuth();
   const userId = session?.user?.id ?? null;
-  const { totalCompletions } = useRoadHeaderStats();
+  const { totalCompletions, streak } = useRoadHeaderStats();
   const [refreshing, setRefreshing] = useState(false);
   const [cardHeight, setCardHeight] = useState(0);
   const [todayY, setTodayY] = useState<number | null>(null);
@@ -73,6 +74,54 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
     const timer = setTimeout(() => scrollRef.current?.scrollTo({ y, animated: false }), 0);
     return () => clearTimeout(timer);
   }, [todayY, cardHeight, todayDate]);
+
+  // Home-screen widget snapshot. Mirrors LegacyHome: written when the data changes, never with an
+  // unknown streak (so a failed fetch can't overwrite a good value with 0). Skipped while lapsed so
+  // the lapsed snapshot written by the root layout stays in place.
+  const widgetLapsed = !hasPremiumAccess && !isOptimisticGrant;
+  const widgetStreak = streak ? streak.current_streak : null;
+  const widgetLessonTitle = road.today.lesson?.title ?? '';
+  const widgetDone = road.today.status === 'today_done';
+  const meet = road.next_meet;
+  const widgetMeetDays = meet ? meet.days_until : null;
+  const widgetMeetName = meet ? meet.name : null;
+  const widgetMeetKind = meet ? meet.kind : null;
+  const rValue = road.r_score ? road.r_score.value : null;
+  const rMind = road.r_score ? road.r_score.mindfulness : 0;
+  const rAccept = road.r_score ? road.r_score.acceptance : 0;
+  const rCommit = road.r_score ? road.r_score.commitment : 0;
+  const widgetRoadDay = road.day_number;
+  useEffect(() => {
+    if (widgetLapsed || widgetStreak == null) return;
+    writeRoadWidget({
+      roadDay: widgetRoadDay,
+      lessonTitle: widgetLessonTitle,
+      todayDone: widgetDone,
+      streak: widgetStreak,
+      rScore:
+        rValue == null
+          ? null
+          : { value: rValue, mindfulness: rMind, acceptance: rAccept, commitment: rCommit },
+      nextMeet:
+        widgetMeetDays != null && widgetMeetKind != null
+          ? { days: widgetMeetDays, name: widgetMeetName, kind: widgetMeetKind }
+          : null,
+    });
+  }, [
+    widgetLapsed,
+    widgetStreak,
+    widgetRoadDay,
+    widgetLessonTitle,
+    widgetDone,
+    widgetMeetDays,
+    widgetMeetName,
+    widgetMeetKind,
+    rValue,
+    rMind,
+    rAccept,
+    rCommit,
+    todayDate,
+  ]);
 
   const openLesson = useCallback(
     (practice: boolean) => {

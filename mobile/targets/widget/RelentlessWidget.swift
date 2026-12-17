@@ -34,6 +34,41 @@ private struct Payload: Codable {
     var commit: Int
     var goalDays: Int?
     var localDate: String
+    // Road mode fields. All optional so snapshots without them still decode.
+    var mode: String?
+    var roadDay: Int?
+    var roadLessonTitle: String?
+    var roadTodayDone: Bool?
+    var rScore: Int?
+    var nextMeetDays: Int?
+    var nextMeetName: String?
+    var nextMeetKind: String?
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case packTitle
+        case programDay
+        case programTotal
+        case lessonTitle
+        case completedToday
+        case programComplete
+        case hasPack
+        case streak
+        case streakLost
+        case mind
+        case accept
+        case commit
+        case goalDays
+        case localDate
+        case mode
+        case roadDay = "road_day"
+        case roadLessonTitle = "road_lesson_title"
+        case roadTodayDone = "road_today_done"
+        case rScore = "r_score"
+        case nextMeetDays = "next_meet_days"
+        case nextMeetName = "next_meet_name"
+        case nextMeetKind = "next_meet_kind"
+    }
 
     static let empty = Payload(
         kind: "empty",
@@ -57,6 +92,9 @@ private struct Payload: Codable {
         var copy = self
         if copy.completedToday && copy.localDate != Self.localYmd(date) {
             copy.completedToday = false
+        }
+        if copy.roadTodayDone == true && copy.localDate != Self.localYmd(date) {
+            copy.roadTodayDone = false
         }
         return copy
     }
@@ -431,11 +469,130 @@ private struct LockReady: View {
     }
 }
 
+private struct RoadLessonLine: View {
+    var payload: Payload
+    var size: CGFloat
+
+    private var isDone: Bool {
+        return payload.roadTodayDone ?? payload.completedToday
+    }
+
+    private var title: String {
+        let raw: String = payload.roadLessonTitle ?? payload.lessonTitle
+        return raw.isEmpty ? "[Free day]" : raw
+    }
+
+    var body: some View {
+        if isDone {
+            Text("You're good for today")
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(W.ok)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+        } else {
+            Text(title)
+                .font(.system(size: size, weight: .bold))
+                .foregroundStyle(W.text)
+                .lineLimit(3)
+                .minimumScaleFactor(0.8)
+        }
+    }
+}
+
+private struct RoadSmallReady: View {
+    var payload: Payload
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 6) {
+                Text("Day \(payload.roadDay ?? 0)")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(W.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Spacer(minLength: 0)
+                ScoreRing(value: payload.rScore ?? 0, color: W.accent, label: "R", diameter: 42)
+            }
+            RoadLessonLine(payload: payload, size: 13)
+                .padding(.top, 4)
+            Spacer(minLength: 4)
+            StreakMark(payload: payload, size: 18)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+    }
+}
+
+private struct RoadMediumReady: View {
+    var payload: Payload
+
+    private var meetText: String? {
+        guard let days = payload.nextMeetDays, days >= 0 else { return nil }
+        let fallback: String = payload.nextMeetKind == "time_trial" ? "Time trial" : "Meet"
+        let raw: String = payload.nextMeetName ?? ""
+        let name: String = raw.isEmpty ? fallback : raw
+        return "\(days)d · \(name)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Day \(payload.roadDay ?? 0)")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(W.text)
+                        .lineLimit(1)
+                    RoadLessonLine(payload: payload, size: 13)
+                }
+                Spacer(minLength: 8)
+                ScoreRing(value: payload.rScore ?? 0, color: W.accent, label: "R", diameter: 52)
+            }
+            Spacer(minLength: 0)
+            HStack(alignment: .center) {
+                StreakMark(payload: payload, size: 22)
+                Spacer(minLength: 8)
+                if let meet = meetText {
+                    HStack(spacing: 4) {
+                        Image(systemName: "flag.fill")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(meet)
+                            .font(.system(size: 12, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(W.commit)
+                }
+            }
+            .padding(.top, 7)
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 1)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 11)
+        .padding(.bottom, 9)
+    }
+}
+
+private struct RoadLockReady: View {
+    var payload: Payload
+
+    var body: some View {
+        ScoreRing(value: payload.rScore ?? 0, color: W.accent, label: "R", diameter: 44)
+    }
+}
+
 private struct WidgetFace: View {
     var entry: WidgetEntry
     @Environment(\.widgetFamily) private var family
 
     private var payload: Payload { entry.payload.forDisplay(on: entry.date) }
+
+    private var isRoad: Bool {
+        return payload.kind == "ready" && payload.mode == "road"
+    }
 
     var body: some View {
         face
@@ -447,7 +604,9 @@ private struct WidgetFace: View {
     private var face: some View {
         switch family {
         case .accessoryCircular:
-            if payload.kind == "ready" {
+            if isRoad {
+                RoadLockReady(payload: payload)
+            } else if payload.kind == "ready" {
                 LockReady(payload: payload)
             } else {
                 Image("Mark")
@@ -457,6 +616,8 @@ private struct WidgetFace: View {
         case .systemMedium:
             if payload.kind == "lapsed" {
                 LapsedCard(wide: true)
+            } else if isRoad {
+                RoadMediumReady(payload: payload)
             } else if payload.kind == "ready" {
                 MediumReady(payload: payload)
             } else {
@@ -465,6 +626,8 @@ private struct WidgetFace: View {
         default:
             if payload.kind == "lapsed" {
                 LapsedCard(wide: false)
+            } else if isRoad {
+                RoadSmallReady(payload: payload)
             } else if payload.kind == "ready" {
                 SmallReady(payload: payload)
             } else {
@@ -474,7 +637,7 @@ private struct WidgetFace: View {
     }
 
     private var destination: URL {
-        if payload.kind == "ready" && (payload.programComplete || !payload.hasPack) {
+        if payload.kind == "ready" && !isRoad && (payload.programComplete || !payload.hasPack) {
             return URL(string: "relentless://programs")!
         }
         return URL(string: "relentless://")!

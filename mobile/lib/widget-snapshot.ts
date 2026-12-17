@@ -22,6 +22,15 @@ export type WidgetSnapshot = {
   commit: number;
   goalDays: number | null;
   localDate: string;
+  /** Road-only fields. Absent for pack mode, so pack snapshots are unchanged. */
+  mode?: 'road';
+  road_day?: number;
+  road_lesson_title?: string;
+  road_today_done?: boolean;
+  r_score?: number;
+  next_meet_days?: number | null;
+  next_meet_name?: string | null;
+  next_meet_kind?: 'meet' | 'time_trial' | null;
 };
 
 function storage(): ExtensionStorage {
@@ -110,5 +119,44 @@ export function writeHomeWidget(input: {
     commit: score(input.commit),
     goalDays: input.goalDays != null && input.goalDays >= 0 ? whole(input.goalDays) : null,
     localDate: getDeviceLocalCalendarYmd(),
+  });
+}
+
+/** Zoe Road snapshot. Same storage key as the pack widget; `mode: 'road'` selects the road faces. */
+export function writeRoadWidget(input: {
+  roadDay: number;
+  lessonTitle: string;
+  todayDone: boolean;
+  streak: number;
+  rScore: { value: number; mindfulness: number; acceptance: number; commitment: number } | null;
+  nextMeet: { days: number; name: string | null; kind: 'meet' | 'time_trial' } | null;
+}): void {
+  const roadDay = Math.max(0, Math.round(input.roadDay) || 0);
+  const meetDays = input.nextMeet != null ? whole(input.nextMeet.days) : null;
+  const hasMeet = input.nextMeet != null && meetDays != null && meetDays >= 0;
+  publish({
+    kind: 'ready',
+    mode: 'road',
+    packTitle: '',
+    programDay: roadDay,
+    programTotal: null,
+    lessonTitle: input.lessonTitle,
+    completedToday: input.todayDone,
+    programComplete: false,
+    hasPack: true,
+    streak: Math.max(0, Math.round(input.streak) || 0),
+    streakLost: false,
+    mind: score(input.rScore?.mindfulness ?? 0),
+    accept: score(input.rScore?.acceptance ?? 0),
+    commit: score(input.rScore?.commitment ?? 0),
+    goalDays: null,
+    localDate: getDeviceLocalCalendarYmd(),
+    road_day: roadDay,
+    road_lesson_title: input.lessonTitle,
+    road_today_done: input.todayDone,
+    r_score: score(input.rScore?.value ?? 0),
+    next_meet_days: hasMeet ? meetDays : null,
+    next_meet_name: hasMeet ? (input.nextMeet?.name?.trim() || null) : null,
+    next_meet_kind: hasMeet ? (input.nextMeet?.kind ?? null) : null,
   });
 }
