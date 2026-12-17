@@ -98,7 +98,7 @@ const pageHead = (() => {
 
 const TRAVEL_CSS = `<style>
 body { padding: 20px 16px 28px; }
-.tv-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.tv-wrap { position: fixed; left: 0; right: 0; top: 20px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .tv-title { font-size: 15px; line-height: 20px; font-weight: 700; text-align: center; }
 .tv-hint { font-size: 12.5px; line-height: 18px; font-weight: 500; color: var(--muted); text-align: center; }
 .tv-box { width: 393px; height: calc(852px * var(--fit, 1)); }
@@ -108,7 +108,8 @@ body.solo .tv-title, body.solo .tv-hint { display: none; }
 body.solo .tv-box { height: 852px; }
 body.solo .tv-fit { transform: none; }
 body.solo .tv-wrap { position: absolute; left: 0; top: 0; display: block; }
-.phone { touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.phone { touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
+body.solo .phone { touch-action: none; }
 .phone.drag { cursor: grabbing; }
 .tv-stops { position: absolute; z-index: 3; left: 0; top: 188px; width: 393px; height: 574px; overflow: hidden; pointer-events: none; }
 .tv-stops > * { position: absolute; left: 0; top: 0; }

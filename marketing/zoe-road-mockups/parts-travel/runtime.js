@@ -311,25 +311,37 @@
     if (dragging || pos !== target || vel !== 0 || labelsBusy) raf = requestAnimationFrame(loop); else lastT = 0;
   }
   const kick = () => { if (!raf) raf = requestAnimationFrame(loop); };
-  const go = i => { target = clamp(Math.round(i), 0, N - 1); kick(); };
+  // The page's own scroll drives the road (1 day = DAY_PX), so every input works: wheel, touchpad,
+  // touch, keys and the scrollbar. Screenshot mode (?solo) keeps the page still.
+  const SOLO = new URLSearchParams(location.search).has('solo');
+  const DAY_PX = 110;
+  const go = i => {
+    const day = clamp(Math.round(i), 0, N - 1);
+    if (SOLO) { target = day; kick(); } else scrollTo({ top: day * DAY_PX, behavior: 'smooth' });
+  };
   window.__tv = { go, get pos() { return pos; }, set(p) { pos = target = p; vel = 0; render(); } };
 
-  // wheel / trackpad: 1 day per ~110 px, snap to a whole day when the gesture pauses
   let snapT = 0;
-  document.addEventListener('wheel', e => {
-    e.preventDefault();
-    let dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
-    if (e.shiftKey && !dy) dy = e.deltaX;
-    target = clamp(target + clamp(dy, -240, 240) / 110, Math.max(0, pos - 4), Math.min(N - 1, pos + 4));
-    clearTimeout(snapT); snapT = setTimeout(() => { target = clamp(Math.round(target), 0, N - 1); kick(); }, 120);
-    kick();
-  }, { passive: false });
+  if (!SOLO) {
+    const spacer = document.createElement('div');
+    spacer.style.height = `calc(100vh + ${(N - 1) * DAY_PX}px)`;
+    document.body.appendChild(spacer);
+    addEventListener('scroll', () => {
+      pos = target = clamp(scrollY / DAY_PX, 0, N - 1); vel = 0; render(); kick();
+      clearTimeout(snapT);
+      snapT = setTimeout(() => {
+        const top = Math.round(scrollY / DAY_PX) * DAY_PX;
+        if (Math.abs(top - scrollY) > 1) scrollTo({ top, behavior: 'smooth' });
+      }, 140);
+    }, { passive: true });
+  }
 
   // touch / mouse drag: the road follows the finger (one day = the spacing at the focus, ~76 px)
   let dr = null;
   const scaleOf = () => phone.getBoundingClientRect().width / 393 || 1;
   phone.addEventListener('pointerdown', e => {
-    if (e.button) return;
+    // Touch pans scroll the page natively (which drives the road); only the mouse needs a drag handler.
+    if (e.button || (!SOLO && e.pointerType !== 'mouse')) return;
     dr = { y0: e.clientY, p0: pos, moved: false, samples: [[performance.now(), e.clientY]], id: e.pointerId, tgt: e.target };
   });
   window.addEventListener('pointermove', e => {
@@ -339,7 +351,8 @@
     if (!dr.moved) return;
     const now = performance.now(); dr.samples.push([now, e.clientY]); while (dr.samples.length > 6 || (dr.samples.length > 2 && now - dr.samples[0][0] > 120)) dr.samples.shift();
     const over = v => (v < 0 ? v * 0.35 : v > N - 1 ? (N - 1) + (v - (N - 1)) * 0.35 : v);
-    pos = over(dr.p0 - dy / (scaleOf() * 76)); target = pos; vel = 0; kick();
+    const next = dr.p0 - dy / (scaleOf() * 76);
+    if (SOLO) { pos = over(next); target = pos; vel = 0; kick(); } else scrollTo(0, clamp(next, 0, N - 1) * DAY_PX);
   });
   const endDrag = e => {
     if (!dr || e.pointerId !== dr.id) return;
@@ -348,7 +361,8 @@
       dragging = false; phone.classList.remove('drag');
       const a = d.samples[0], b = d.samples[d.samples.length - 1];
       const v = b[0] > a[0] ? -(b[1] - a[1]) / (b[0] - a[0]) * 1000 / (scaleOf() * 76) : 0;   // days / s
-      vel = clamp(v, -14, 14) * 0.6; target = clamp(Math.round(pos + vel * 0.2), 0, N - 1); kick();
+      if (SOLO) { vel = clamp(v, -14, 14) * 0.6; target = clamp(Math.round(pos + vel * 0.2), 0, N - 1); kick(); }
+      else go(pos + clamp(v, -14, 14) * 0.12);
       return;
     }
     const t = d.tgt.closest && d.tgt.closest('.stop,.lab,.day,#chipMeet,#chipBack');
@@ -356,6 +370,13 @@
     if (t.id === 'chipBack') go(TODAY); else if (t.id === 'chipMeet') go(MEET); else go(+t.dataset.i);
   };
   window.addEventListener('pointerup', endDrag); window.addEventListener('pointercancel', endDrag);
+  // Touch taps (mouse taps are handled in endDrag).
+  phone.addEventListener('click', e => {
+    if (SOLO || e.pointerType === 'mouse') return;
+    const t = e.target.closest && e.target.closest('.stop,.lab,.day,#chipMeet,#chipBack');
+    if (!t) return;
+    if (t.id === 'chipBack') go(TODAY); else if (t.id === 'chipMeet') go(MEET); else go(+t.dataset.i);
+  });
 
   window.addEventListener('keydown', e => {
     const k = e.key; let t = null;
@@ -377,6 +398,7 @@
   pos = target = clamp(TODAY + d0, 0, N - 1);
   for (let k = 0; k < 6; k++) { render(); stops.forEach(S => { S.alpha = S.target || 0; }); }   // settle label sides without fading
   document.documentElement.classList.add('ready');
+  if (!SOLO) scrollTo(0, pos * DAY_PX);
   if (qs.has('test')) {            // scripted input check (headless): wheel, key, drag, tap on "Back to today"
     const log = [], at = (ms, fn) => setTimeout(fn, ms), P = () => +window.__tv.pos.toFixed(3);
     const pe = (type, el, y) => el.dispatchEvent(new PointerEvent(type, { clientX: 100, clientY: y, pointerId: 7, bubbles: true, button: 0 }));
