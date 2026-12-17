@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Relentless — Zoe's course</title>
+<style>
+  :root {
+    --bg: #1A1A1B;
+    --surface: #252526;
+    --surface-2: #2E2E30;
+    --line: #333335;
+    --text: #F2F2F7;
+    --muted: #9a9a9a;
+    --accent: #7059B8;
+    --accent-2: #9B82D4;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #0e0e0f; }
+  body {
+    width: 1712px;
+    height: 1048px;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    color: var(--text);
+    padding: 28px 28px 24px;
+  }
+  h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.03em; height: 28px; }
+  .deck-sub { margin: 4px 0 16px; color: var(--muted); font-size: 14px; height: 20px; }
+  .row {
+    display: grid;
+    grid-template-columns: repeat(4, 390px);
+    column-gap: 32px;
+    align-items: start;
+  }
+  .label {
+    height: 16px; margin: 0 0 10px 2px;
+    font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--accent-2); font-weight: 700;
+  }
+  .caption { height: 36px; margin: 10px 2px 0; color: var(--muted); font-size: 13px; line-height: 1.35; }
+  .phone {
+    width: 390px; height: 800px; background: var(--bg);
+    border-radius: 36px; overflow: hidden; position: relative;
+    border: 1px solid #2a2a2c;
+    box-shadow: 0 18px 40px rgba(0,0,0,.35);
+  }
+  .status {
+    height: 44px; display: flex; align-items: flex-end; justify-content: space-between;
+    padding: 0 22px 6px; font-size: 13px; font-weight: 700;
+  }
+  .status .icons { font-size: 11px; color: var(--muted); font-weight: 650; }
+  .screen { height: 756px; padding: 0 16px 18px; display: flex; flex-direction: column; }
+  .title { font-size: 28px; font-weight: 700; letter-spacing: -0.04em; margin: 2px 0 2px; }
+  .sub { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
+  .cards { display: flex; flex-direction: column; gap: 8px; }
+  .coach {
+    display: flex; gap: 10px; align-items: center;
+    background: var(--surface); border: 1px solid transparent;
+    border-radius: 16px; padding: 8px 12px 8px 8px; min-height: 66px;
+  }
+  .coach.on { border-color: var(--accent); background: #221e2c; }
+  .avatar, .mono {
+    width: 46px; height: 46px; border-radius: 50%; object-fit: cover; flex: 0 0 46px; background: #333;
+  }
+  .mono {
+    display: grid; place-items: center; color: var(--accent-2); font-weight: 700;
+    border: 1px solid #4a3d6e; background: #2a2438;
+  }
+  .coach .name { font-size: 15px; font-weight: 650; }
+  .coach .road { color: var(--muted); font-size: 12px; margin-top: 1px; }
+  .meta { margin-left: auto; }
+  .pill {
+    display: inline-block; border: 1px solid #4a3d6e; color: var(--accent-2);
+    border-radius: 999px; padding: 3px 8px; font-size: 11px; font-weight: 700;
+  }
+  .coach.on .pill { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .who { display: flex; gap: 10px; align-items: center; margin: 6px 0 12px; min-height: 46px; }
+  .who img { width: 46px; height: 46px; border-radius: 50%; object-fit: cover; }
+  .who .name { font-weight: 700; font-size: 16px; }
+  .who .hint { color: var(--muted); font-size: 12.5px; }
+  .events { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+  .event {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+    padding: 14px; display: flex; flex-direction: column; justify-content: center;
+  }
+  .event.on { border-color: var(--accent); background: #221e2c; flex: 1.15; }
+  .event h3 { margin: 0; font-size: 18px; letter-spacing: -0.03em; }
+  .event .own, .open-note { color: var(--muted); font-size: 13px; margin-top: 4px; line-height: 1.35; }
+  .sections { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip {
+    background: rgba(112,89,184,.18); color: var(--accent-2);
+    border-radius: 999px; padding: 4px 8px; font-size: 11px; font-weight: 700;
+  }
+  .cta {
+    margin-top: 12px; background: var(--accent); color: white; text-align: center;
+    border-radius: 14px; padding: 14px 12px; font-weight: 700; font-size: 16px;
+  }
+  .poster {
+    position: relative; height: 248px; border-radius: 18px; overflow: hidden;
+    background: #111; margin: 4px 0 14px;
+  }
+  .poster img { width: 100%; height: 100%; object-fit: cover; object-position: center 18%; display: block; }
+  .poster .shade {
+    position: absolute; inset: 0;
+    background: linear-gradient(to top, rgba(26,26,27,.55), transparent 46%);
+  }
+  .play {
+    position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%);
+    width: 56px; height: 56px; border-radius: 50%; background: var(--accent);
+    display: grid; place-items: center;
+  }
+  .play:before {
+    content: ""; margin-left: 3px;
+    border-style: solid; border-width: 8px 0 8px 14px;
+    border-color: transparent transparent transparent #fff;
+  }
+  .poster-tag {
+    position: absolute; left: 12px; top: 12px;
+    background: rgba(26,26,27,.72); color: #fff;
+    border-radius: 999px; padding: 4px 8px; font-size: 11px; font-weight: 700;
+    letter-spacing: .08em; text-transform: uppercase;
+  }
+  .intro-name { font-size: 22px; font-weight: 700; letter-spacing: -0.03em; margin: 0; }
+  .intro-cred { color: var(--accent-2); font-size: 13px; font-weight: 650; margin: 3px 0 0; }
+  .intro-line { color: var(--muted); font-size: 13px; line-height: 1.35; margin: 6px 0 14px; }
+  .program {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+    padding: 12px 14px; margin-bottom: 12px;
+  }
+  .program .k { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  .program h3 { margin: 3px 0 0; font-size: 18px; letter-spacing: -0.03em; }
+  .program p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .outcomes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .outcomes li { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; line-height: 1.3; }
+  .outcomes i {
+    flex: 0 0 16px; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%;
+    background: rgba(112,89,184,.25); color: var(--accent-2);
+    font-style: normal; font-size: 10px; font-weight: 800;
+    display: grid; place-items: center;
+  }
+
+  .bar {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+    padding: 10px 14px; margin: 0 0 8px; display: flex; align-items: center; gap: 10px;
+  }
+  .bar .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: 0 0 8px; }
+  .bar.on { border-color: #4a3d6e; background: #221e2c; }
+  .bar b { display: block; font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
+  .bar span { display: block; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .map { position: relative; flex: 0 0 auto; }
+  .map svg.trail { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .node {
+    position: absolute; border-radius: 50%; display: grid; place-items: center;
+    font-weight: 700; color: #fff;
+  }
+  .node.done { background: var(--accent); border: 3px solid #9B82D4; }
+  .node.lock { background: var(--surface-2); border: 3px solid #3a3a3e; }
+  .node.now {
+    background: var(--accent); border: 3px solid #F2F2F7;
+    box-shadow: 0 0 0 6px rgba(112,89,184,.35);
+  }
+  .node.meet { background: #221e2c; border: 3px solid var(--accent); color: var(--accent-2); }
+  .start {
+    position: absolute; background: var(--surface); color: var(--text);
+    border: 1px solid var(--accent); font-weight: 750; font-size: 11px;
+    letter-spacing: .08em; padding: 6px 8px; border-radius: 10px; line-height: 1.25;
+  }
+  .start em {
+    display: block; letter-spacing: 0; font-style: normal; font-weight: 650;
+    color: var(--accent-2); font-size: 12px; margin-top: 2px;
+  }
+  .tag {
+    position: absolute; font-size: 13px; font-weight: 650; color: var(--text);
+    line-height: 1.2; width: 150px;
+  }
+  .tag.dim { color: var(--muted); font-weight: 600; }
+  .runner { position: absolute; pointer-events: none; }
+  .runner .eye { position: absolute; left: 0; top: 0; object-fit: contain; }
+  .runner.sm { width: 54px; height: 44px; }
+  .runner.sm .eye { width: 54px; height: 44px; }
+  .runner.lg { width: 64px; height: 52px; }
+  .runner.lg .eye { width: 64px; height: 52px; }
+  .jump {
+    align-self: center; margin: 2px 0 8px;
+    background: var(--surface); color: var(--accent-2);
+    border: 1px solid #4a3d6e; border-radius: 999px;
+    font-size: 11px; font-weight: 750; padding: 5px 10px;
+  }
+
+  .sport-screen .title { text-align: center; margin-top: 8px; }
+  .sport-screen .sub { text-align: center; margin-bottom: 16px; }
+  .lane {
+    position: relative; overflow: hidden; flex: 1;
+    display: flex; flex-direction: column;
+    background: #221e2c; border: 1px solid var(--accent);
+    border-radius: 18px; padding: 16px 16px 12px; min-height: 240px;
+  }
+  .lane-kicker {
+    color: var(--accent-2); font-size: 11px; font-weight: 750;
+    letter-spacing: .14em; text-transform: uppercase;
+  }
+  .lane-name { margin-top: 6px; font-size: 28px; font-weight: 750; letter-spacing: -0.04em; }
+  .lane-sub { margin-top: 4px; color: var(--accent-2); font-size: 13px; font-weight: 650; }
+  .lane-road { position: relative; margin-top: 8px; flex: 1; min-height: 140px; }
+  .lane-path { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .lane-runner { left: 64%; top: 46%; right: auto; bottom: auto; }
+  .sport-grid {
+    margin-top: 12px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  }
+  .sport {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    min-height: 48px; display: grid; place-items: center;
+    color: var(--muted); font-size: 15px; font-weight: 650;
+  }
+  .sport-screen .cta { margin-top: 14px; border-radius: 12px; padding: 16px 12px; }
+</style>
+</head>
+<body>
+  <h1>Zoe’s course</h1>
+  <p class="deck-sub">Same four screens. Dark app theme. The mark stays an eye.</p>
+  <div class="row">
+
+    <div>
+      <p class="label">1 · Choose your sport</p>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="icons">LTE</span></div>
+        <div class="screen sport-screen">
+          <div class="title">Choose your sport</div>
+          <p class="sub">One lane. The coach is already on it.</p>
+          <div class="lane">
+            <div class="lane-kicker">Your lane</div>
+            <div class="lane-name">Cross country</div>
+            <div class="lane-sub">Zoe Frank · Race Day Ready</div>
+            <div class="lane-road">
+              <svg class="lane-path" viewBox="0 0 320 200" aria-hidden="true">
+                <path d="M18 168 C 90 172 108 96 162 92 C 214 88 236 132 268 124 C 296 116 308 72 312 48" fill="none" stroke="#3a3350" stroke-width="10" stroke-linecap="round"/>
+                <path d="M18 168 C 90 172 108 96 162 92 C 200 89 220 112 236 120" fill="none" stroke="#7059B8" stroke-width="10" stroke-linecap="round"/>
+              </svg>
+              <div class="runner sm lane-runner">
+                <img class="eye" src="../app-store-v2/assets/mark.svg" alt="" />
+              </div>
+            </div>
+          </div>
+          <div class="sport-grid">
+            <div class="sport">Track &amp; Field</div>
+            <div class="sport">Baseball</div>
+            <div class="sport">Football</div>
+            <div class="sport">Soccer</div>
+            <div class="sport">Wrestling</div>
+            <div class="sport">Golf</div>
+          </div>
+          <div class="cta">Continue</div>
+        </div>
+      </div>
+      <p class="caption">They pick the sport. Cross country is the lane, and Zoe is the coach on it.</p>
+    </div>
+
+    <div>
+      <p class="label">2 · Meet the coach</p>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="icons">LTE</span></div>
+        <div class="screen">
+          <div class="poster">
+            <img src="../app-store-v2/assets/coach-zoe.png" alt="" />
+            <div class="shade"></div>
+            <div class="poster-tag">Intro</div>
+            <div class="play"></div>
+          </div>
+          <h2 class="intro-name">Zoe Frank</h2>
+          <p class="intro-cred">M.A. Sport and Performance Psychology</p>
+          <p class="intro-line">Mental performance for cross country and distance runners, beginner through elite. One road.</p>
+          <div class="program">
+            <div class="k">Her program</div>
+            <h3>Race Day Ready</h3>
+            <p>2 weeks · 14 lessons · Cross country</p>
+          </div>
+          <ul class="outcomes">
+            <li><i>✓</i><span>Race-day nerves turn into fuel.</span></li>
+            <li><i>✓</i><span>A routine that holds before and after the race.</span></li>
+            <li><i>✓</i><span>A clear, focused mind on the start line.</span></li>
+          </ul>
+          <div class="cta">Start this road</div>
+        </div>
+      </div>
+      <p class="caption">One coach, one track. This screen sells her and the result of Race Day Ready.</p>
+    </div>
+
+    <div>
+      <p class="label">3 · The whole course</p>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="icons">LTE</span></div>
+        <div class="screen">
+          <div class="bar on"><div class="dot"></div><div><b>Cross country</b><span>Zoe Frank · Race Day Ready</span></div></div>
+
+          <div class="bar"><div class="dot"></div><div><b>The start line</b><span>Nerves, fuel, your why</span></div></div>
+          <div class="map" style="height:188px">
+            <svg class="trail" viewBox="0 0 358 188">
+              <path d="M72 22 C110 36 140 48 160 58 C200 78 230 88 230 100 C230 120 190 132 150 140 C110 150 80 162 64 174" fill="none" stroke="#3a3350" stroke-width="10" stroke-linecap="round"/>
+              <path d="M72 22 C110 36 140 48 160 58 C200 78 220 90 228 100" fill="none" stroke="#7059B8" stroke-width="10" stroke-linecap="round"/>
+            </svg>
+            <div class="node done" style="width:30px;height:30px;left:57px;top:7px;font-size:13px">✓</div>
+            <div class="node done" style="width:30px;height:30px;left:145px;top:43px;font-size:13px">✓</div>
+            <div class="node now" style="width:42px;height:42px;left:209px;top:79px;font-size:16px">★</div>
+            <div class="start" style="left:156px;top:48px">START</div>
+            <div class="node lock" style="width:28px;height:28px;left:136px;top:126px"></div>
+            <div class="node lock" style="width:28px;height:28px;left:50px;top:160px"></div>
+            <div class="runner sm" style="left:270px;top:92px">
+              <img class="eye" src="../app-store-v2/assets/mark.svg" alt="" />
+            </div>
+          </div>
+
+          <div class="bar"><div class="dot"></div><div><b>The course</b><span>Goals, the plan, cue words</span></div></div>
+          <div class="map" style="height:132px">
+            <svg class="trail" viewBox="0 0 358 132">
+              <path d="M220 18 C160 30 100 42 78 62 C60 84 120 100 190 112 C240 120 260 124 248 128" fill="none" stroke="#3a3350" stroke-width="10" stroke-linecap="round"/>
+            </svg>
+            <div class="node lock" style="width:26px;height:26px;left:207px;top:5px"></div>
+            <div class="node lock" style="width:26px;height:26px;left:65px;top:49px"></div>
+            <div class="node lock" style="width:26px;height:26px;left:177px;top:99px"></div>
+            <div class="node lock" style="width:26px;height:26px;left:235px;top:115px"></div>
+          </div>
+          <div class="jump">JUMP HERE?</div>
+
+          <div class="bar"><div class="dot"></div><div><b>Race week</b><span>Then the meet</span></div></div>
+          <div class="map" style="height:78px">
+            <svg class="trail" viewBox="0 0 358 78">
+              <path d="M70 20 C130 28 190 36 250 54" fill="none" stroke="#3a3350" stroke-width="10" stroke-linecap="round"/>
+            </svg>
+            <div class="node lock" style="width:26px;height:26px;left:57px;top:7px"></div>
+            <div class="node lock" style="width:26px;height:26px;left:154px;top:16px"></div>
+            <div class="node meet" style="width:32px;height:32px;left:234px;top:38px;font-size:14px">⚑</div>
+          </div>
+        </div>
+      </div>
+      <p class="caption">The whole road, from far away. Sections, not day numbers.</p>
+    </div>
+
+    <div>
+      <p class="label">4 · Tomorrow, up close</p>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="icons">LTE</span></div>
+        <div class="screen">
+          <div class="bar on"><div class="dot"></div><div><b>The start line</b><span>Zoe Frank · Cross country</span></div></div>
+          <div class="map" style="height:660px">
+            <svg class="trail" viewBox="0 0 358 660">
+              <path d="M100 48 C160 80 220 110 250 150 C270 200 190 250 130 304 C70 360 90 420 230 470 C300 510 200 560 120 610" fill="none" stroke="#3a3350" stroke-width="14" stroke-linecap="round"/>
+              <path d="M100 48 C160 80 220 110 250 150 C270 200 190 250 130 304" fill="none" stroke="#7059B8" stroke-width="14" stroke-linecap="round"/>
+            </svg>
+
+            <div class="node done" style="width:56px;height:56px;left:72px;top:20px;font-size:22px">✓</div>
+            <div class="tag" style="left:140px;top:32px">Nerves Aren’t<br>the Enemy</div>
+
+            <div class="node done" style="width:56px;height:56px;left:222px;top:122px;font-size:22px">✓</div>
+            <div class="tag" style="left:16px;top:134px">From Fear<br>to Fuel</div>
+
+            <div class="start" style="left:16px;top:200px;width:140px">START<em>Remembering Your Why</em></div>
+            <div class="node now" style="width:72px;height:72px;left:94px;top:268px;font-size:26px">★</div>
+
+            <div class="runner lg" style="left:214px;top:300px">
+              <img class="eye" src="../app-store-v2/assets/mark.svg" alt="" />
+            </div>
+
+            <div class="node lock" style="width:52px;height:52px;left:204px;top:444px"></div>
+            <div class="tag dim" style="left:16px;top:456px">Building Your<br>Pre-Race Routine</div>
+
+            <div class="node lock" style="width:52px;height:52px;left:94px;top:584px"></div>
+            <div class="tag dim" style="left:160px;top:596px">Making Your<br>Routine Stick</div>
+          </div>
+        </div>
+      </div>
+      <p class="caption">Same road, closer. Tomorrow is one node.</p>
+    </div>
+
+  </div>
+</body>
+</html>

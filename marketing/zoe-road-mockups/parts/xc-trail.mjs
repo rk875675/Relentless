@@ -1,0 +1,51 @@
+// Cross country · the running trail: a muted packed-dirt path with thin cream boundary
+// lines, a purple progress strip behind Today, and a widened chute that ends at the finish.
+// Every color is opaque so rows never stack into visible seams.
+
+const knots = [[0, 1.0], [9.7, 0.0], [16.5, -1.9], [23.5, 0.4], [29.5, 2.4], [41.0, 0.8], [54.0, -0.5], [80, -0.5], [160, 0]];
+
+// Trail centerline lateral offset (m) at depth z.
+export function trailX(z) {
+  for (let i = 0; i < knots.length - 1; i++) {
+    const [z0, x0] = knots[i], [z1, x1] = knots[i + 1];
+    if (z >= z0 && z <= z1) { const u = (z - z0) / (z1 - z0); return x0 + (x1 - x0) * (1 - Math.cos(Math.PI * u)) / 2; }
+  }
+  return 0;
+}
+
+export const TW = 1.85; // trail width, m
+
+// Smoothly broaden into the finish chute over the last 8 m.
+function halfWidth(z, zFin) {
+  if (z < zFin - 8) return TW / 2;
+  const u = Math.min(1, Math.max(0, (z - (zFin - 8)) / 8));
+  return TW / 2 + 0.42 * u * u * (3 - 2 * u);
+}
+
+// Trail piece between depth z (far) and zn (near). Drawn right after that slab.
+// ctx: { pt(x,z,lift?)->[sx,sy,depth], ground(x,z), F, camZ, zFin, done, u: util }
+export function segment(ctx, z, zn) {
+  const { pt, ground, zFin, u } = ctx;
+  const { poly, C } = u;
+  if (zn >= zFin + 1.2) return '';
+  const zFar = Math.min(z, zFin + 1.2);
+
+  const a = trailX(zFar), b = trailX(zn);
+  const ha = halfWidth(zFar, zFin), hb = halfWidth(zn, zFin);
+  // One smooth near→far color fade (no per-row lit/shaded switching, so no banding).
+  const t = Math.min(1, Math.max(0, (zFar - 6) / 46));
+  const mix = (c0, c1) => '#' + [0, 2, 4].map(i => Math.round(parseInt(c0.substr(1 + i, 2), 16) * (1 - t) + parseInt(c1.substr(1 + i, 2), 16) * t).toString(16).padStart(2, '0')).join('');
+  const dirt = mix('#4A443B', '#36332E'), chalk = mix('#8C8679', '#5F5C55');
+
+  const q = (ea0, ea1, eb0, eb1) => poly([pt(a + ea0, zFar), pt(a + ea1, zFar), pt(b + eb1, zn), pt(b + eb0, zn)]);
+  const cw = 0.06;
+  let out = `<path d="${q(-ha, ha, -hb, hb)}" fill="${dirt}" stroke="${dirt}" stroke-width="1.6" stroke-linejoin="round"/>`;
+  out += `<path d="${q(-ha - cw, -ha, -hb - cw, -hb)}${q(ha, ha + cw, hb, hb + cw)}" fill="${chalk}" stroke="${chalk}" stroke-width="0.9" stroke-linejoin="round"/>`;
+
+  // Purple progress strip on the trail already run (up to Today at z 9.7).
+  if (zn < 9.6) {
+    const zTop = Math.min(zFar, 9.6), at = trailX(zTop);
+    out += `<path d="${poly([pt(at - 0.09, zTop), pt(at + 0.09, zTop), pt(b + 0.09, zn), pt(b - 0.09, zn)])}" fill="${C.accent}" stroke="${C.accent}" stroke-width="0.3"/>`;
+  }
+  return out;
+}

@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Zoe Road — algorithm plan</title>
+<style>
+  :root {
+    --bg: #141415;
+    --panel: #1e1e20;
+    --line: #2e2e32;
+    --text: #f0f0f2;
+    --muted: #9b9ba3;
+    --accent: #7059b8;
+    --accent-soft: #2a2438;
+    --ok: #6cbc9a;
+    --warn: #d4b36a;
+    --open: #e08a8a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 28px 20px 64px; }
+  h1 { margin: 0 0 8px; font-size: 26px; font-weight: 600; }
+  .sub { color: var(--muted); margin: 0 0 20px; max-width: 60ch; }
+  .note {
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--warn);
+    background: var(--panel);
+    padding: 12px 14px;
+    margin-bottom: 22px;
+    font-size: 14px;
+  }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 10px;
+    margin-bottom: 22px;
+  }
+  .tabs button {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--muted);
+    padding: 8px 12px;
+    border-radius: 8px;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .tabs button[aria-selected="true"] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  h2 { font-size: 20px; margin: 0 0 12px; font-weight: 600; }
+  h3 { font-size: 17px; margin: 22px 0 8px; font-weight: 600; }
+  p, li { color: var(--text); }
+  .muted { color: var(--muted); }
+  ul.simple { padding-left: 1.2em; margin: 0 0 16px; }
+  ul.simple li { margin: 0 0 8px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin: 0 0 12px;
+  }
+  .card h3 { margin-top: 0; }
+  .who {
+    display: inline-block;
+    font-size: 12px;
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 2px 8px;
+    margin-bottom: 8px;
+  }
+  .label {
+    display: inline-block;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    margin-right: 6px;
+  }
+  .label.ok { color: var(--ok); }
+  .label.warn { color: var(--warn); }
+  .label.open { color: var(--open); }
+  .steps {
+    counter-reset: step;
+    list-style: none;
+    padding: 0;
+    margin: 0 0 18px;
+  }
+  .steps li {
+    counter-increment: step;
+    position: relative;
+    padding: 12px 12px 12px 48px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--panel);
+    margin: 0 0 8px;
+  }
+  .steps li::before {
+    content: counter(step);
+    position: absolute;
+    left: 12px; top: 12px;
+    width: 24px; height: 24px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .option {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin: 8px 0;
+    background: #171718;
+  }
+  .option strong { display: block; margin-bottom: 4px; }
+  ol.zoe { padding-left: 1.3em; }
+  ol.zoe > li { margin: 0 0 14px; }
+  ol.zoe ul { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+  details.try {
+    margin-top: 18px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--panel);
+    padding: 12px 14px;
+  }
+  details.try summary { cursor: pointer; font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .chip {
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 6px 10px;
+    font-size: 13px;
+    cursor: pointer;
+    background: #171718;
+  }
+  .chip.on { border-color: var(--accent); background: var(--accent-soft); }
+  select, button.btn {
+    font: inherit;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: #171718;
+    color: var(--text);
+  }
+  button.btn { cursor: pointer; margin-right: 6px; margin-top: 8px; }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); }
+  .mini-road { margin-top: 12px; display: grid; gap: 6px; }
+  .mini-day {
+    display: grid;
+    grid-template-columns: 90px 1fr;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-size: 14px;
+    background: #171718;
+  }
+  .mini-day .when { color: var(--muted); }
+  .mini-day.hit { border-color: var(--warn); }
+  .out { margin-top: 10px; font-size: 14px; color: var(--muted); }
+  a { color: #b7a7e6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Zoe Road — algorithm plan</h1>
+  <p class="sub">Simple plan for how each athlete gets a personalized mental-training road. Not app code. Open questions are listed so we can answer them — not invent them.</p>
+  <div class="note">
+    <span class="label ok">Decided</span> We are <strong>not</strong> reusing Race Day Ready’s 14 lessons. Those scripts call back to “yesterday’s lesson,” which breaks when every athlete’s previous day is different. Day 1 is <strong>Performance Profile</strong> from the new sheet.
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="Algorithm plan sections">
+    <button type="button" role="tab" id="tab-how" aria-selected="true" aria-controls="panel-how">How it works</button>
+    <button type="button" role="tab" id="tab-q" aria-selected="false" aria-controls="panel-q">Questions to answer</button>
+    <button type="button" role="tab" id="tab-zoe" aria-selected="false" aria-controls="panel-zoe">What we need from Zoe</button>
+    <button type="button" role="tab" id="tab-try" aria-selected="false" aria-controls="panel-try">Try a miss (optional)</button>
+  </div>
+
+  <!-- HOW -->
+  <div class="panel active" id="panel-how" role="tabpanel" aria-labelledby="tab-how">
+    <h2>How the algorithm works</h2>
+    <p class="muted">Proposal only. The next two tabs are what we still need before this is real.</p>
+
+    <ol class="steps">
+      <li><strong>One lesson a day.</strong> Day 1 is always Performance Profile.</li>
+      <li><strong>Each day is one of three kinds</strong> (Slots): a race-tied day, a weekly day, or an open day.</li>
+      <li><strong>Meets lock race days.</strong> Night Before and Race Morning stick to the meet date. Pre-Race Plan sits in the week before. Post Race sits in the days after. The last meet ends the road.</li>
+      <li><strong>Three lessons are weekly:</strong> Set Your Week, Key Workout Plan, End of Week Reflection. (Exact weekdays still open.)</li>
+      <li><strong>Open days pull from a waiting line</strong> (Queue): Subject lessons, one Subject at a time.</li>
+      <li><strong>Struggles set the order of that line.</strong> Athlete picks 1–3 struggles at signup. Matching Subjects go first. That join table is what we still need from Zoe.</li>
+      <li><strong>Miss a day → the line slides.</strong> The missed lesson is next. Race days do not move.</li>
+      <li><strong>Some lessons need another done first</strong> (Gates). Night Before and Race Morning both need Pre-Race Plan.</li>
+    </ol>
+
+    <div class="card">
+      <h3>Maya — tiny example</h3>
+      <ol class="simple" style="padding-left:1.2em;margin:0">
+        <li>She runs the 3200, adds three meets, picks “I fall apart late.”</li>
+        <li>Day 1 = Performance Profile. Open days then start the Subject Zoe links to that struggle (link not written yet).</li>
+        <li>First meet locks its days: Pre-Race Plan earlier that week, Night Before the day before, Race Morning on meet day, Post Race after.</li>
+        <li>She misses an ordinary day → that lesson becomes the next open day. Meet dates do not move.</li>
+        <li>Last meet ends the road → Post Race, then End of Season Review. What comes after is still open.</li>
+      </ol>
+    </div>
+
+    <p class="muted" style="margin-top:16px">Full write-up: <a href="./algorithm.md">algorithm.md</a></p>
+  </div>
+
+  <!-- QUESTIONS -->
+  <div class="panel" id="panel-q" role="tabpanel" aria-labelledby="tab-q">
+    <h2>Questions we still need answered</h2>
+    <p class="muted">Each one is a real decision. Short title, then the full ask.</p>
+
+    <div class="card">
+      <div class="who">Who: Zoe (Trenton signs off on the signup wording)</div>
+      <h3>1. Which Subject each struggle leads to</h3>
+      <p>At signup the athlete picks 1–3 struggles in runner language (“I fall apart late”). Zoe’s sheet doesn’t use that language — it files lessons under Subjects like Nerves, Confidence, Self-Talk. The <strong>need → Subject map</strong> is just a short table that joins the two: for each struggle, which Subject(s) go first on their road.</p>
+      <p><strong>Ask:</strong> For each struggle we show, which Subject goes first? What order do the other Subjects follow when nothing maps to them?</p>
+      <p class="muted"><strong>If we skip this:</strong> everyone gets Subjects in sheet order and the struggle question changes nothing.</p>
+    </div>
+
+    <div class="card">
+      <div class="who">Who: jointly — Rahul picks the rule; Zoe says what’s OK as a coach</div>
+      <h3>2. They miss Pre-Race Plan, and Night Before is tomorrow</h3>
+      <p>Night Before and Race Morning both need Pre-Race Plan done first. Those two are locked to the race. Pre-Race Plan can be missed and pushed later. Example: meet Saturday; Plan was Wednesday; they miss Wed + Thu; Friday is Night Before with no Plan.</p>
+      <div class="option"><strong>Option A — Move it up and double up</strong>Friday = Pre-Race Plan, then Night Before the same day. Saturday Race Morning runs. Cost: two lessons the day before a race.</div>
+      <div class="option"><strong>Option B — Keep race cards locked</strong>No swap, no double-up. Race Morning (and by the sheet rule Night Before too) stay locked until Plan is done. They may race without those cards.</div>
+      <div class="option"><strong>Option C — Required takes the day</strong>Friday shows Pre-Race Plan instead of Night Before. Night Before is skipped this meet. Race Morning runs Saturday if Plan got done. One lesson a day holds.</div>
+      <p><strong>Ask:</strong> A, B, or C? Is Zoe OK with Plan + Night Before back-to-back the day before a race?</p>
+      <p class="muted"><strong>If we skip this:</strong> either a race card opens without its Plan, or they get nothing the day before the race.</p>
+    </div>
+
+    <div class="card">
+      <div class="who">Who: jointly</div>
+      <h3>3. Missed days pile up into race week</h3>
+      <p>Every miss pushes waiting lessons later. Race days don’t move. So race week arrives with leftover practice that wanted those same days. Ways to handle it (can combine):</p>
+      <ul class="simple">
+        <li><strong>Park after</strong> — waiting lessons resume after the race (may be useless if they were “pre-race” practice).</li>
+        <li><strong>Drop optional</strong> — remove lessons Zoe marked optional until caught up (needs core/optional tags; can be silent or behind a button).</li>
+        <li><strong>Double up</strong> — athlete does two in a day (app already can).</li>
+        <li><strong>Button</strong> — “Rebuild my road to my meet” only if they tap it.</li>
+      </ul>
+      <p><strong>Ask:</strong> When backlog hits race week, park / drop / double-up / button? Can the program ever remove a lesson without the athlete choosing?</p>
+      <p class="muted"><strong>If we skip this:</strong> “park after” happens by accident, and heavy missers may never reach the Subject they picked.</p>
+    </div>
+
+    <div class="card">
+      <div class="who">Who: jointly</div>
+      <h3>4. How long is the road with no meets?</h3>
+      <p>Meets are skippable. With meets, the road ends at the last one. With none, there is no end date — same problem as off-season after the last meet.</p>
+      <p><strong>Ask:</strong> How long is the no-meet road, and what ends it — set weeks, finishing certain lessons, or adding a meet? Which lessons are on it?</p>
+      <p class="muted"><strong>If we skip this:</strong> athletes who skip meets get a road with no finish, or a length we made up.</p>
+    </div>
+
+    <div class="card">
+      <div class="who">Who: Zoe</div>
+      <h3>5. Which weekdays get the weekly Core lessons?</h3>
+      <p>Set Your Week, Key Workout Plan, and End of Week Reflection are weekly. The sheet marks two of them “Start of Week,” but only one lesson fits per day. An athlete who races every week can fill all 7 days with race + weekly lessons and leave no room for Subject work.</p>
+      <p><strong>Ask:</strong> Which weekday for each? Does Key Workout Plan follow their hard-workout day? Do all three still run inside race week and in week one?</p>
+    </div>
+
+    <div class="card">
+      <div class="who">Who: Zoe</div>
+      <h3>6. Topic Rating after each Subject, or once?</h3>
+      <p>Performance Profile rates skills on day 1. Topic Rating compares later. The sheet says it needs “Complete Subject Lessons” — unclear if that means after every Subject (up to ~14 times) or once at the end.</p>
+      <p><strong>Ask:</strong> After each Subject, or once? Does “complete” mean every lesson in that Subject?</p>
+      <p class="muted"><strong>If we default to once at the end:</strong> it sits behind ~90 Subject lessons — most athletes never see it.</p>
+    </div>
+
+    <div class="card">
+      <div class="who">Who: jointly</div>
+      <h3>7. Championship mark — label only, or different lessons?</h3>
+      <p>Athletes can mark one meet as championship. The sheet has no championship-only lessons yet, so today the mark changes nothing.</p>
+      <p><strong>Ask:</strong> Different race week, or just a label? If different, which lessons on which days?</p>
+    </div>
+
+    <div class="card">
+      <div class="who">Who: Rahul first; Zoe if Subjects move</div>
+      <h3>8. What can post-race and “did this tool help?” change?</h3>
+      <p>These are two of the four personalization inputs after signup. Proposal on the table: post-race moves one Subject forward; “helped” lets that practice repeat; “no” changes nothing. Neither moves a meet or skips a Required lesson.</p>
+      <p><strong>Ask:</strong> Confirm those limits — or say exactly what each answer may change.</p>
+    </div>
+
+    <div class="card">
+      <div class="who">Who: Zoe</div>
+      <h3>9. Empty Timing on 89 lessons — anytime, or not filled in?</h3>
+      <p>Timing says pre-race / post-race / anytime. Blank is not the same as N/A. Several titles sound race-tied (Nerves on the Line, Bad Race? Now What?, etc.) but are blank.</p>
+      <p><strong>Ask:</strong> Do blanks mean “any day,” or “still to fill”? Which lessons are race-window only?</p>
+    </div>
+
+    <div class="card">
+      <div class="who">Who: jointly</div>
+      <h3>10. Two meets close together (or a meet added 2 days out)</h3>
+      <p>Each meet claims days around it. Saturday then Tuesday leaves almost no room for Post Race + Pre-Race Plan + Night Before.</p>
+      <p><strong>Ask:</strong> Which lesson wins a shared day? Does one Pre-Race Plan cover both meets, or each meet needs its own?</p>
+    </div>
+  </div>
+
+  <!-- ZOE -->
+  <div class="panel" id="panel-zoe" role="tabpanel" aria-labelledby="tab-zoe">
+    <h2>Exactly what we need from Zoe</h2>
+    <p class="muted">Checklist she can do in the spreadsheet. Lesson numbers = column A on her sheet (#1–#100).</p>
+
+    <ol class="zoe">
+      <li><strong>Confirm</strong> the road does <em>not</em> open with Race Day Ready’s 14. It opens with #1 Performance Profile and runs on this sheet. New scripts must stand alone — no “yesterday’s lesson” unless that lesson is named in Required.</li>
+      <li><strong>Write</strong> 3–8 struggles athletes pick at signup, in runner language. New tab: <code>Needs</code>.</li>
+      <li><strong>Tag</strong> each struggle with the exact Subject name(s) from column D, in order if more than one.</li>
+      <li><strong>Confirm</strong> default order for the 14 Subjects when no struggle maps (sheet order, or write a new order).</li>
+      <li><strong>Fill</strong> Timing (column E) for #11–#99, or write one sentence: “every blank means any day.” Especially check race-sounding titles: #19, #26, #33, #34, #42, #45, #50, #57, #58, #68.</li>
+      <li><strong>Fill</strong> Required Lesson (column G) for all 100 — exact prior lesson title, or “None.” Blanks mean unanswered. Priority questions already on the sheet:
+        <ul>
+          <li>Does #62 Cue Words come before #4 Key Workout Plan, #7 Race Morning, #63, #65?</li>
+          <li>Does #6 Night Before need Goals / If-then lessons first?</li>
+          <li>What does #2 Set Your Week do in week one with no prior End of Week?</li>
+          <li>#50 says “Last lesson we talked about…” — same callback problem as Race Day Ready; fix the dependency.</li>
+          <li>Is sheet order inside a Subject required, or only when Required says so?</li>
+          <li>#9 Topic Rating: after each Subject or once? What does “Complete Subject Lessons” mean?</li>
+          <li>#10 End of Season: what counts as “End of Season/Post Completion”?</li>
+        </ul>
+      </li>
+      <li><strong>Fill</strong> a race-week grid (new tab <code>Race week</code>): T−7 through T+3, one lesson per day or “normal day.” Include a short version when the meet is only ~3 days away. Same grid for championship, or a second grid?</li>
+      <li><strong>Decide</strong> for #5–#8: repeat every meet, or once? If once, does one Pre-Race Plan unlock later meets?</li>
+      <li><strong>Decide</strong> weekdays for #2 Set Your Week, #4 Key Workout Plan, #3 End of Week. Does Key Workout follow the athlete’s hard day? Do they run in race weeks?</li>
+      <li><strong>Decide</strong> whether lessons may be dropped to catch up before a meet. If yes, add Priority column: <code>core</code> / <code>optional</code> (this is not the same as the Subject named “Core Lessons”). If no, write “never drop.”</li>
+      <li><strong>Write</strong> the no-meet / off-season road (new tab <code>No meets</code>): which lessons, how many weeks, what ends it, whether weekly lessons still run, where End of Season goes.</li>
+    </ol>
+
+    <p class="muted">Not on this list yet: which post-race answer maps to which Subject — that waits on question 8.</p>
+  </div>
+
+  <!-- TRY -->
+  <div class="panel" id="panel-try" role="tabpanel" aria-labelledby="tab-try">
+    <h2>Try the miss case (optional)</h2>
+    <p class="muted">Meet Saturday. Pre-Race Plan was Wednesday. They miss Wed. Pick A / B / C and see Friday–Saturday.</p>
+
+    <label for="opt" class="muted" style="display:block;margin-bottom:6px">Collision option</label>
+    <select id="opt">
+      <option value="A">A — Promote + double-up Friday</option>
+      <option value="B">B — Keep race cards locked</option>
+      <option value="C">C — Friday becomes Pre-Race Plan only</option>
+    </select>
+    <div>
+      <button type="button" class="btn primary" id="btnMiss">Simulate miss</button>
+      <button type="button" class="btn" id="btnOk">Reset (no miss)</button>
+    </div>
+
+    <div class="mini-road" id="mini"></div>
+    <p class="out" id="explain"></p>
+  </div>
+</div>
+
+<script>
+const tabs = [
+  ["tab-how", "panel-how"],
+  ["tab-q", "panel-q"],
+  ["tab-zoe", "panel-zoe"],
+  ["tab-try", "panel-try"],
+];
+tabs.forEach(([tid, pid]) => {
+  document.getElementById(tid).addEventListener("click", () => {
+    tabs.forEach(([t, p]) => {
+      document.getElementById(t).setAttribute("aria-selected", t === tid ? "true" : "false");
+      document.getElementById(p).classList.toggle("active", p === pid);
+    });
+  });
+});
+
+let missed = false;
+function paint() {
+  const opt = document.getElementById("opt").value;
+  const rows = [
+    { when: "Wed", title: "Pre-Race Plan", id: "plan" },
+    { when: "Thu", title: "Open / Subject lesson", id: "thu" },
+    { when: "Fri", title: "Night Before Check-in", id: "fri" },
+    { when: "Sat · MEET", title: "Race Morning Cue Card", id: "sat" },
+  ];
+  let explain = "No miss. Gates open if Plan was completed Wednesday.";
+  if (missed) {
+    rows[0].title = "MISSED · Pre-Race Plan";
+    if (opt === "A") {
+      rows[2].title = "Pre-Race Plan, then Night Before";
+      rows[2].hit = true;
+      rows[3].title = "Race Morning Cue Card (OK)";
+      explain = "A: Friday doubles up so both race cards stay valid. Athlete does two lessons the day before the race.";
+    } else if (opt === "B") {
+      rows[2].title = "Night Before LOCKED (no Plan)";
+      rows[3].title = "Race Morning LOCKED (no Plan)";
+      rows[2].hit = true; rows[3].hit = true;
+      explain = "B: Race cards stay locked until Plan is done. They may race without them.";
+    } else {
+      rows[2].title = "Pre-Race Plan (replaces Night Before)";
+      rows[2].hit = true;
+      rows[3].title = "Race Morning Cue Card (if Plan done Fri)";
+      explain = "C: Friday is the Required lesson instead of Night Before. Night Before skipped this meet.";
+    }
+  }
+  document.getElementById("mini").innerHTML = rows.map(r =>
+    `<div class="mini-day ${r.hit ? "hit" : ""}"><div class="when">${r.when}</div><div>${r.title}</div></div>`
+  ).join("");
+  document.getElementById("explain").textContent = explain;
+}
+document.getElementById("btnMiss").onclick = () => { missed = true; paint(); };
+document.getElementById("btnOk").onclick = () => { missed = false; paint(); };
+document.getElementById("opt").onchange = paint;
+paint();
+</script>
+</body>
+</html>

@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zoe Road: Algorithm v1</title>
+<style>
+  :root {
+    --ink: #1b1f24; --muted: #5d6670; --line: #e3e6ea; --bg: #f6f7f9; --card: #fff;
+    --race: #e5484d; --race-bg: #fdecec; --weekly: #3e63dd; --weekly-bg: #edf1fd;
+    --subject: #2f9e6b; --subject-bg: #e9f7ef; --swap: #e38b00; --swap-bg: #fff4e0;
+    --rating: #8e4ec6; --rating-bg: #f4ecfb; --first: #1b1f24; --first-bg: #eceef1;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+  header { padding: 22px 28px 0; background: var(--card); border-bottom: 1px solid var(--line); }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  .sub { color: var(--muted); margin: 0 0 14px; }
+  nav { display: flex; gap: 4px; }
+  nav button { border: 0; background: none; padding: 10px 16px; font: inherit; font-weight: 600; color: var(--muted); border-bottom: 3px solid transparent; cursor: pointer; }
+  nav button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--weekly); }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 28px 60px; }
+  .panel { display: none; } .panel.active { display: block; }
+  h2 { font-size: 18px; margin: 28px 0 10px; } h2:first-child { margin-top: 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #fafbfc; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+  tr:last-child td { border-bottom: 0; }
+  .q { font-weight: 600; }
+  .flow { display: flex; align-items: stretch; gap: 10px; flex-wrap: wrap; margin: 6px 0 4px; }
+  .flow .step { flex: 1 1 180px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .flow .arrow { align-self: center; color: var(--muted); font-size: 22px; }
+  .step b { display: block; margin-bottom: 2px; }
+  .rules { counter-reset: r; list-style: none; padding: 0; margin: 0; }
+  .rules li { counter-increment: r; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 12px 52px; margin-bottom: 10px; position: relative; }
+  .rules li::before { content: counter(r); position: absolute; left: 14px; top: 12px; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 13px; }
+  .rules li b { display: block; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; margin-right: 4px; }
+  .t-race { background: var(--race-bg); color: var(--race); } .t-weekly { background: var(--weekly-bg); color: var(--weekly); }
+  .t-subject { background: var(--subject-bg); color: var(--subject); } .t-swap { background: var(--swap-bg); color: var(--swap); }
+  .t-rating { background: var(--rating-bg); color: var(--rating); } .t-first { background: var(--first-bg); color: var(--first); }
+  .t-personal { background: #e2f6f8; color: #0b7f8c; }
+  .day.k-personal { border-left-color: #0b7f8c; background: #e2f6f8; }
+  .pick button.bad { background: #7a1f22; color: #fff; border-color: #7a1f22; }
+  .form select { font: inherit; font-size: 12px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; }
+  .rates { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; font-size: 13px; align-items: center; }
+  .t-missed { background: #eee; color: #777; }
+  .ladder { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .ladder span.sep { color: var(--muted); }
+  .note { color: var(--muted); font-size: 13px; }
+  .src { font-size: 12px; color: var(--muted); font-style: italic; }
+  .decided li { margin-bottom: 6px; }
+
+  .presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .presets button { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  .presets button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .ex-grid { display: grid; grid-template-columns: 400px 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 900px) { .ex-grid { grid-template-columns: 1fr; } }
+  .answers dt { font-size: 12px; color: var(--muted); margin-top: 8px; } .answers dd { margin: 0; font-weight: 600; }
+  .notice li { margin-bottom: 6px; }
+
+  .ex-grid > * { min-width: 0; }
+  .cal { display: grid; grid-template-columns: 70px repeat(7, minmax(0, 1fr)); gap: 6px; }
+  .day { overflow-wrap: anywhere; }
+  .cal .wk { font-size: 12px; color: var(--muted); font-weight: 600; padding-top: 8px; }
+  .cal .hd { font-size: 12px; color: var(--muted); font-weight: 600; text-align: center; }
+  .day { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 8px; padding: 6px 8px; min-height: 92px; font-size: 12.5px; position: relative; }
+  .day .dn { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .day .tt { font-weight: 650; line-height: 1.25; margin: 2px 0 3px; }
+  .day .why { font-size: 11px; color: var(--muted); line-height: 1.3; }
+  .day.k-race { border-left-color: var(--race); background: var(--race-bg); }
+  .day.k-weekly { border-left-color: var(--weekly); background: var(--weekly-bg); }
+  .day.k-subject { border-left-color: var(--subject); background: var(--subject-bg); }
+  .day.k-swap { border-left-color: var(--swap); background: var(--swap-bg); }
+  .day.k-rating { border-left-color: var(--rating); background: var(--rating-bg); }
+  .day.k-first { border-left-color: var(--first); background: var(--first-bg); }
+  .day.k-missed { background: repeating-linear-gradient(45deg, #f2f2f2, #f2f2f2 6px, #e9e9e9 6px, #e9e9e9 12px); color: #777; }
+  .day.k-missed .tt { text-decoration: line-through; }
+  .day.empty { background: transparent; border: 1px dashed var(--line); }
+  .flag { display: inline-block; margin-bottom: 2px; font-size: 10px; font-weight: 800; color: #fff; background: var(--race); border-radius: 4px; padding: 0 5px; }
+  .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; margin: 0 0 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 12.5px; line-height: 1.35; }
+  .viewbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; font-size: 13px; margin: 0 0 10px; }
+  .viewbar #changed { font-weight: 600; color: #b45309; }
+  .day.later-day { background: repeating-linear-gradient(135deg, #f7f8fa, #f7f8fa 8px, #f0f2f5 8px, #f0f2f5 16px); border-left-color: var(--line); }
+  .day.changed { box-shadow: 0 0 0 2px #f59e0b; }
+  .day .rep { margin-top: 4px; font-size: 10.5px; font-weight: 700; color: #0b7f8c; }
+  .legend .lg { display: flex; gap: 8px; align-items: baseline; }
+  .legend .lg .tag { flex: none; min-width: 128px; text-align: center; }
+  @media (max-width: 1100px) { .legend { grid-template-columns: 1fr; } }
+  .stats { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+
+  .form .row { margin-bottom: 16px; }
+  .form label.ql { display: block; font-weight: 650; margin-bottom: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips label { border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; cursor: pointer; background: var(--card); font-size: 13px; user-select: none; }
+  .chips input { display: none; }
+  .chips label:has(input:checked) { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .pick { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+  .pick button { border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 6px 0; font: inherit; font-size: 12px; cursor: pointer; }
+  .pick button.meet { background: var(--race); color: #fff; border-color: var(--race); }
+  .pick button.miss { background: #999; color: #fff; border-color: #999; }
+  .pick .hd { font-size: 11px; color: var(--muted); text-align: center; font-weight: 600; }
+  .clear { margin-top: 6px; border: 0; background: none; padding: 0; font: inherit; font-size: 12px; color: var(--muted); text-decoration: underline; cursor: pointer; }
+  .later { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 14px; }
+  .grp { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .03em; margin: 8px 0 4px; }
+  .grp:first-child { margin-top: 0; }
+  .qh { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .qh .ql { margin-bottom: 6px; }
+  .whybtn { flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 2px 10px; font: inherit; font-size: 12px; color: var(--weekly); cursor: pointer; white-space: nowrap; }
+  .whybtn::after { content: " +"; } .whybtn[aria-expanded="true"]::after { content: " \2212"; }
+  .whybtn[aria-expanded="true"] { background: var(--weekly-bg); border-color: var(--weekly); }
+  .info { background: var(--weekly-bg); border-radius: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.45; margin: 0 0 8px; }
+  details.more summary { font-weight: 700; cursor: pointer; }
+  details.more[open] summary { margin-bottom: 10px; }
+  .callq li { margin-bottom: 12px; } .callq li b { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Zoe Road: personalization algorithm, v1</h1>
+  <p class="sub">Answer the questions, see the road. Every question shows what it changes.</p>
+  <nav role="tablist">
+    <button role="tab" aria-selected="true" data-tab="try">1. Build a road</button>
+    <button role="tab" aria-selected="false" data-tab="call">2. Decided + open</button>
+  </nav>
+</header>
+
+<main>
+<!-- ============ TAB 1 ============ -->
+<section class="panel active" id="try">
+  <div class="flow">
+    <div class="step"><b>Questions</b>Event, meets, struggles, hard workout day</div>
+    <div class="arrow">→</div>
+    <div class="step"><b>Pinned days</b>Race lessons around each meet, plus 3 weekly lessons</div>
+    <div class="arrow">→</div>
+    <div class="step"><b>Open days</b>Next lesson from their topics: struggles first, then Zoe's order</div>
+    <div class="arrow">→</div>
+    <div class="step"><b>Required check</b>If a lesson isn't unlocked yet, its required lesson takes that day</div>
+  </div>
+
+  <p class="note">Answer on the left, the road on the right updates. Tap <b>What this changes</b> on any question. <span class="tag t-subject">Confirmed</span> = decided. <span class="tag t-swap">Proposed</span> = confirm with Zoe.</p>
+  <div class="ex-grid">
+    <div class="card form">
+      <p class="note" style="margin:0 0 14px"><b>Keep in mind (Zoe, Dec 10):</b> keep signup simple. The Performance Profile and the weekly reflection do most of the personalizing.</p>
+      <div class="row"><div class="qh"><label class="ql">1. What do you run?</label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-swap">Proposed</span> 800m and 1600m drop <b>Mile Check-in</b> (a lesson about checking in at each mile). Other differences by distance: asking Zoe.</div>
+        <div class="chips" id="event"></div></div>
+      <div class="row"><div class="qh"><label class="ql">2. What level?</label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-swap">Proposed</span> Adults drop the <b>Student-Athlete Balance</b> topic (4 lessons about school and running). It also disappears from questions 8 and 12.</div>
+        <div class="chips" id="level"></div></div>
+      <div class="row"><div class="qh"><label class="ql">3. Are you in a transition? <span class="note">(transferring, new team, last season)</span></label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-subject">Zoe's set</span> Yes puts Zoe's identity lessons ahead of their topic lessons (race and weekly lessons still keep their days): <b>94 to 99</b> (Who are you outside of running?, Values, Separating Self-Worth + Results, Burnout, Transitions/End of Sport, Team Dynamics).</div>
+        <div class="chips" id="transition"></div></div>
+      <div class="row"><div class="qh"><label class="ql">4. Are you healthy right now?</label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-subject">Zoe's set</span> Injured puts Zoe's set ahead of their topic lessons (race and weekly lessons still keep their days): <b>Setbacks (81), Leaning on your Support (85), The Power of Adjusting (14), Who are you outside of running? (94)</b>. Then the <b>Confidence</b> and <b>Motivation</b> topics move up, right after their struggle topic. Adults don't get 85 (it's in Student-Athlete Balance; on the call list).</div>
+        <div class="chips" id="status"></div></div>
+      <div class="row"><div class="qh"><label class="ql">5. When are your meets or time trials? <span class="note">(tap a day to add or remove one)</span></label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-subject">Confirmed</span> Each meet gets its race lessons: <b>Pre-Race Plan</b> 2 to 4 days before, <b>Night Before</b>, <b>Race Morning Cue Card</b>, and <b>Post Race Reflection</b> after. Pre-race and post-race topic lessons wait for these weeks. The last meet ends the season with <b>End of Season Review</b>. <b>No meets? A time trial counts as their race</b> (going for a PR or a set time), per Zoe. The athlete only sees their road up to their next race; the rest is rebuilt from how it went.</div>
+        <div class="pick" id="pick"></div>
+        <button class="clear" id="clearAll">Clear meets</button></div>
+      <div class="row"><div class="qh"><label class="ql">6. Which days are your hard workouts?</label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-subject">Confirmed</span> The first hard day gets <b>Key Workout Plan</b> every week. <span class="tag t-swap">Proposed</span> Other hard days get a lesson they use in that practice, picking one whose required lessons are already done (Training Controllables, Set a Focus for Training, Self-Talk in Training, You vs. You, Quality Rep, and similar).</div>
+        <div class="chips" id="hard"></div></div>
+      <div class="row"><div class="qh"><label class="ql">7. Where is it hardest for you?</label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-swap">Proposed</span> Only decides which lines they see in question 8, so they read 3 or 4 instead of 14.<br><b>Before races:</b> Nerves, Pressure + Expectations, Routines, Controllables. <b>During races:</b> Present Moment + Focus, Self-Talk, Resilience. <b>Believing in myself:</b> Confidence, Visualization, Identity. <b>Training and everyday life:</b> Goals, Motivation, Student-Athlete Balance, Mindfulness.</div>
+        <div class="chips" id="area"></div></div>
+      <div class="row"><div class="qh"><label class="ql">8. Which sounds most like you? <span class="note">(pick 1 or 2)</span></label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-subject">Zoe's phrases</span> Each line is Zoe's and points to one of her topics. Those topics go first in the road, then the rest in Zoe's order. <b>The nerves line also moves Pre-Race Plan earlier</b> (Mon to Wed for a Saturday meet), per Zoe.</div>
+        <div class="chips" id="strug"></div></div>
+      <div class="row"><div class="qh"><label class="ql">9. Which meet matters most to you?</label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-swap">Proposed</span> That race week adds <b>Create your Pressure Plan (45)</b>, with What is Pressure? and Expectations first if they haven't had them. Skipped if they already made a Pressure Plan in the 2 weeks before. Plus, in the 10 days before it, each lesson ends with a short required practice of a skill they've already learned (Zoe: solidify skills, don't add new ones). Which skills: Zoe to pick.</div>
+        <div class="chips" id="big"></div></div>
+      <div class="later">
+        <b>Later, in the app</b>
+        <p class="note" style="margin:2px 0 12px">Not signup questions. Things that happen after, so you can see the road react.</p>
+      <div class="row"><div class="qh"><label class="ql">10. Day 1 Performance Profile: which are you weakest at? <span class="note">(pick 1 or 2)</span></label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-swap">Proposed</span> After their struggle topics, <b>their weakest topics come next</b>, then Zoe's order. Compared again later in Topic Rating and End of Season Review. This is Zoe's lesson; the shorter "pick your weakest" format needs her OK.</div>
+        <div id="weak"></div></div>
+      <div class="row"><div class="qh"><label class="ql">11. Which meet went badly?</label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-subject">Zoe's set</span> Asked inside Post Race Reflection: Great, Not my best, or Bad race. Only "Bad race" counts. It adds <b>Bad Race? Now What? (42)</b> in the 3 days after. <b>Mentally Detaching (58)</b> is next, but it requires Routines after Races (57), so 57 usually takes the last slot and 58 waits for a later race. Then <b>Comparison is the Thief of Joy (43)</b>, and the <b>Confidence</b> topic moves up.</div>
+        <div class="chips" id="bad"></div></div>
+      <div class="row"><div class="qh"><label class="ql">Days they skip the app <span class="note">(tap a day)</span></label><button class="whybtn" aria-expanded="false">What this changes</button></div>
+        <div class="info" hidden><span class="tag t-subject">Confirmed</span> The road rebuilds every day. A missed topic lesson isn't lost: it's still next tomorrow. Weekly lessons slide to a free day that week. Race lessons stay on their dates: Night Before is never dropped, and with no Cue Card yet, they write it that morning.</div>
+        <div class="pick" id="missPick"></div></div>
+      </div>
+    </div>
+    <div>
+      <div class="legend" id="legend2"></div>
+      <div class="viewbar">
+        <label><input type="checkbox" id="athleteView" checked> <b>Athlete view:</b> only show the road up to their first race (Zoe: the rest is rebuilt from how it went)</label>
+        <span id="changed" class="note"></span>
+      </div>
+      <div class="cal" id="tryCal"></div>
+      <p class="stats" id="tryStats"></p>
+    </div>
+  </div>
+
+  <h2>How the road is built</h2>
+  <details class="card more"><summary>The rules</summary>
+  <ol class="rules">
+    <li><b>Day 1 is Performance Profile.</b> Every athlete, every time.</li>
+    <li><b>Meets pin the race lessons.</b>
+      <span class="tag t-race">Pre-Race Plan</span> 2 to 4 days before (Tue to Thu for a Saturday meet, per Zoe; 3 to 5 days before for athletes who picked nerves)
+      <span class="tag t-race">Night Before</span> the day before
+      <span class="tag t-race">Race Morning Cue Card</span> meet day
+      <span class="tag t-race">Post Race Reflection</span> the day after (can slide up to 3 days if missed). These never move to other dates.</li>
+    <li><b>Three weekly lessons.</b>
+      <span class="tag t-weekly">Set Your Week</span> Monday,
+      <span class="tag t-weekly">Key Workout Plan</span> their hard workout day,
+      <span class="tag t-weekly">End of Week Reflection</span> Sunday.
+      If one is missed it slides to the next free day that week, and drops when the week ends.</li>
+    <li><b>Every other day is the next topic lesson.</b> Struggle topics first, then Zoe's order. Inside a topic, sheet order.
+      Race-only topic lessons (Pre-Race or Post-Race timing on the sheet) wait until a race window: the 7 days before a meet, or the 3 days after. Start-of-week lessons wait for Monday to Wednesday.</li>
+    <li><b>Personal answers add or remove lessons</b> <span class="tag t-personal">Personal</span>
+      Event and level remove lessons that don't fit. Injury, transition, a bad race, and extra hard workout days add Zoe's specific lesson sets and move topics up. Picking nerves moves the Pre-Race Plan earlier, and a biggest meet adds a Pressure Plan (questions 1 to 4, 6, 8, 9, 13).</li>
+    <li><b>Required lessons come first.</b> You can't take a lesson until its required lessons (by lesson number) are done.
+      If a day's lesson is blocked, <b>the missing required lesson takes that day instead</b>.
+      <b>Two exceptions (Zoe):</b> Night Before is never dropped, even if its required lessons (Pre-Race Plan, Intro to Goals) aren't done yet. The Race Morning Cue Card always shows; if they haven't written one yet, they write it that morning.</li>
+    <li><b>Red lessons are a "same time window" (7 days).</b> When a red lesson requires another red lesson, the required one only counts if it was done in the last 7 days.
+      So every meet needs a fresh Pre-Race Plan. If two meets are within 7 days, one plan covers both.</li>
+    <li><b>Finishing things.</b> Finish every lesson in a topic, and <span class="tag t-rating">Topic Rating + Reflection</span> comes next.
+      After the last meet: Post Race, then <span class="tag t-race">End of Season Review</span>, then the off-season. Zoe: 4 to 8 weeks of reflection, a re-done Performance Profile, a true break, a check-in or reset, then skill building. It ends when they enter their next meet or first race.</li>
+  </ol>
+  </details>
+  <details class="card more"><summary>When two lessons want the same day</summary>
+  <div class="ladder">
+    <span class="tag t-first">Day 1</span><span class="sep">›</span>
+    <span class="tag t-race">Race Morning</span><span class="sep">›</span>
+    <span class="tag t-race">Night Before</span><span class="sep">›</span>
+    <span class="tag t-race">Post Race</span><span class="sep">›</span>
+    <span class="tag t-personal">Bad-race lessons</span><span class="sep">›</span>
+    <span class="tag t-race">End of Season</span><span class="sep">›</span>
+    <span class="tag t-race">Pre-Race Plan</span><span class="sep">›</span>
+    <span class="tag t-personal">Biggest meet: Pressure Plan</span><span class="sep">›</span>
+    <span class="tag t-rating">Topic Rating</span><span class="sep">›</span>
+    <span class="tag t-weekly">Set Your Week › Key Workout › End of Week</span><span class="sep">›</span>
+    <span class="tag t-personal">Injury / transition / bad-race sets · Hard-day training lesson</span><span class="sep">›</span>
+    <span class="tag t-subject">Topic lesson</span>
+  </div>
+  <p class="note">The winner takes the day, then rule 6 (required lessons) checks it. Missed topic lessons are never lost: the same lesson is still next tomorrow.</p>
+  </details>
+  <details class="card more"><summary>Decided today (Rahul, Dec 10)</summary>
+  <ul class="decided" style="margin:0;padding-left:18px">
+    <li>Required cells list specific lessons, not ranges. The four cells Excel turned into dates mean: Set Your Week = 11, 15 · Night Before = 5, 11 · End of Season Review = 3, 16 · Reflect on Goals = 3, 11.</li>
+    <li>Red "same time window" = 7 days.</li>
+    <li>Topic Rating = after every lesson in that topic is done.</li>
+    <li>Pre-Race Plan requires Intro Routine (53); Key Workout Plan requires Cue Words (62). Keep both.</li>
+    <li>Night Before: go with Zoe. Never dropped, even with no Pre-Race Plan.</li>
+    <li>Race morning: always the Cue Card. No card yet means they write it that morning.</li>
+    <li>Keep the weekly lessons in race weeks. Week 1 being prerequisite lessons is fine.</li>
+    <li>A lesson every day. We don't ask how many days a week.</li>
+  </ul>
+  </details>
+  <details class="card more"><summary>From Zoe's Dec 9 email</summary>
+  <ul class="decided" style="margin:0;padding-left:18px">
+    <li>Topic order and a list of athlete phrases for each topic (used as the struggle options).</li>
+    <li>Night Before is never dropped. Pre-Race Plan is "if time". The Race Morning Cue Card can be last race's, but it's good to update.</li>
+    <li>Close meets: always Post Race Reflection and Night Before. Plan and Cue Card matter less.</li>
+    <li>Pre-Race Plan is Tue to Thu for a Saturday meet, earlier for athletes working on nerves.</li>
+    <li>Injury or illness: 81, 85, 14, 94, plus the Confidence (46 to 52) and Motivation (72 to 78) topics. Transition or transfer: 94 to 99. Bad race (worse than "not my best"): 42, 43, 58, and Confidence.</li>
+    <li>Off-season: reflection, Performance Profile, true break, reset, skills. 4 to 8 weeks. Best time to start mental training.</li>
+  </ul>
+  </details>
+</section>
+
+<!-- ============ TAB 2 ============ -->
+<section class="panel" id="call">
+  <h2>Zoe decided (Dec 10 call)</h2>
+  <ul class="decided card" style="padding-left:34px">
+    <li><b>First-timers:</b> nothing special. The Performance Profile at the start drives it.</li>
+    <li><b>Athletes only see their road up to their next race.</b> Everything after is rebuilt from how the race went. (Athlete view in Build a road.)</li>
+    <li><b>Keep signup simple.</b> Personalization comes from the Performance Profile and the weekly reflection, not lots of signup questions. Details later.</li>
+    <li><b>End of Week Reflection:</b> general, big-picture questions so they reflect in their own words. Zoe can give specific post-race reflection questions.</li>
+    <li><b>Re-adjusting the road is the key feature.</b> After a reflection, show the athlete how their road changed. (Changed days are outlined in Build a road.)</li>
+    <li><b>No races: time trials count as their race</b> (going for a PR or a set time). Plus a small "add a key date" button for far-out goals.</li>
+    <li><b>Off-season:</b> a re-test or performance check about once a month, more for marathoners.</li>
+    <li><b>Night Before is never skipped.</b> If they miss it, they still get Race Morning. Everything stays editable.</li>
+    <li><b>Biggest meet:</b> nothing really different, just more pressure and nerves. About 10 days out the focus turns to the race: solidify their best skills, don't teach new ones.</li>
+    <li><b>Performance Profile:</b> take a free mental-skills evaluation ("MAC"), keep its 3 or 4 most important questions, and build the Day 1 profile from that.</li>
+    <li><b>Rahul, after the call:</b> keep the signup questions for now, with Zoe's keep-it-simple idea in mind. Biggest meet keeps Create your Pressure Plan, plus a short required skill practice after each lesson in the 10 days before (light touch).</li>
+    <li><b>Idea (Trenton):</b> keep the end goal (e.g. nationals) in the back of their mind, like a widget, without making every day about it.</li>
+  </ul>
+
+  <h2>Still open</h2>
+  <ol class="callq card" style="padding-left:34px">
+    <li><b>Weekly reflection.</b> Which questions, and exactly how each answer changes the road. (Go deeper with Zoe.)</li>
+    <li><b>The "MAC" evaluation.</b> Which one exactly, is it free to adapt, and which 3 or 4 questions.</li>
+    <li><b>Biggest meet: which skills to practice.</b> In the 10 days before, each lesson ends with a short practice of a skill they already learned. Which skills, and what does one practice look like?</li>
+    <li><b>Monthly off-season check.</b> What is it: a re-timed run, a re-done Performance Profile, or both?</li>
+    <li><b>Injured adults.</b> Your injury list includes Leaning on your Support (85). On the sheet, 85 is under Student-Athlete Balance, which we skip for adults because it's about school. Should an injured adult still get 85?</li>
+    <li><b>The true break.</b> You said the off-season goes reflection, then a true break, then a check-in, then building skills. How long should the break be, and should the app send nothing during it?</li>
+    <li><b>Event differences.</b> Can you tell me more about how it should differ by event? For example, we drop Mile Check-in for 800 and mile runners. Should 800 runners get more on start-line nerves, or 5K and XC runners more on staying focused mid-race?</li>
+    <li><b>More than one hard workout day.</b> Athletes can pick several. The first one gets Key Workout Plan. On the others, we planned a lesson they use during that practice, like You vs. You or Self-Talk in Training. Does that work, or should those days just get their next lesson?</li>
+    <li><b>Night Before requires Intro to Goals (11).</b> If someone's first meet is in week 1 and they haven't done 11 yet, we still show Night Before (you said never drop it). Is that right, or should 11 come first?</li>
+  </ol>
+</section>
+</main>
+
+<script src="algorithm-v1-engine.js?v=2"></script>
+<script>
+const Z = window.ZoeRoad;
+const KIND = {
+  first: ["Day 1", "t-first", "Performance Profile."],
+  race: ["Race lesson", "t-race", "Before or after a meet."],
+  weekly: ["Weekly lesson", "t-weekly", "Same 3 every week."],
+  subject: ["Topic lesson", "t-subject", "Next lesson in their topics."],
+  personal: ["Personal lesson", "t-personal", "Added because of one of their answers."],
+  swap: ["Required lesson first", "t-swap", "Today's lesson needs this one done first."],
+  rating: ["Topic Rating", "t-rating", "Finished a topic."],
+  missed: ["Skipped day", "t-missed", "Athlete didn't open the app."],
+};
+function legend(el) {
+  el.innerHTML = Object.values(KIND).map(([l, c, d]) => `<div class="lg"><span class="tag ${c}">${l}</span><span>${d}</span></div>`).join("") +
+    `<div class="lg"><span class="tag" style="background:var(--race);color:#fff">MEET</span><span>Race day.</span></div>`;
+}
+legend(document.getElementById("legend2"));
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+let prevKeys = null;
+function renderCal(el, statsEl, result) {
+  const { days, meets } = result;
+  const weeks = Math.ceil(days[days.length - 1].d / 7);
+  const cutoff = document.getElementById("athleteView").checked && meets.length ? meets[0] : Infinity;
+  const keys = {};
+  days.forEach((x) => (keys[x.d] = `${x.kind}:${x.n || x.planned || ""}:${x.subj || ""}`));
+  const diff = prevKeys ? days.filter((x) => prevKeys[x.d] !== keys[x.d]).map((x) => x.d) : [];
+  const changed = new Set(diff.filter((d) => d <= cutoff));
+  const hiddenN = diff.length - changed.size;
+  prevKeys = keys;
+  const msg = [];
+  if (changed.size) msg.push(`${changed.size} day${changed.size > 1 ? "s" : ""} changed (outlined)`);
+  if (hiddenN) msg.push(`${hiddenN} change${hiddenN > 1 ? "s" : ""} after the first race (untick Athlete view to see)`);
+  document.getElementById("changed").textContent = msg.join(" · ");
+  let h = `<div></div>` + Z.DAY.map((d) => `<div class="hd">${d}</div>`).join("");
+  for (let w = 0; w < weeks; w++) {
+    h += `<div class="wk">Week ${w + 1}</div>`;
+    for (let i = 1; i <= 7; i++) {
+      const d = w * 7 + i;
+      const day = days.find((x) => x.d === d);
+      if (!day) { h += `<div class="day empty"></div>`; continue; }
+      const flag = meets.includes(d) ? `<span class="flag">MEET</span>` : "";
+      if (d > cutoff) {
+        h += `<div class="day later-day">${flag}<div class="dn">${day.label}</div><div class="why">Not shown yet. Planned after their race, from how it went.</div></div>`;
+        continue;
+      }
+      const ch = changed.has(d) ? " changed" : "";
+      if (day.kind === "missed") {
+        const was = day.planned ? Z.LESSON[day.planned].t : "";
+        h += `<div class="day k-missed${ch}">${flag}<div class="dn">${day.label}</div><div class="tt">${esc(was)}</div><div class="why">Missed</div></div>`;
+        continue;
+      }
+      if (day.kind === "free") { h += `<div class="day">${flag}<div class="dn">${day.label}</div><div class="why">Nothing left</div></div>`; continue; }
+      const L = Z.LESSON[day.n];
+      const title = day.n === 9 ? `Topic Rating: ${day.subj}` : L.t;
+      const rep = result.bigMeet && d >= result.bigMeet - 10 && d < result.bigMeet ? `<div class="rep">+ skill practice</div>` : "";
+      h += `<div class="day k-${day.kind}${ch}">${flag}<div class="dn">${day.label} · #${day.n}</div><div class="tt">${esc(title)}</div><div class="why">${esc(day.why)}</div>${rep}</div>`;
+    }
+  }
+  el.innerHTML = h;
+  const topic = days.filter((d) => d.kind === "subject").length;
+  const miss = days.filter((d) => d.kind === "missed").length;
+  statsEl.textContent = `${days.length} days shown · ${topic} topic lessons · ${days.filter((d) => d.kind === "swap").length} required lessons moved in` + (miss ? ` · ${miss} missed` : "");
+}
+
+const NB = { rule: "zoe" };
+
+/* ---------- Try it ---------- */
+const AREA_OF = {};
+Z.AREAS.forEach(([a, topics]) => topics.forEach((t) => (AREA_OF[t] = a)));
+const PHRASE = Object.fromEntries(Z.STRUGGLES.map(([p, t]) => [t, p]));
+const dayLabel = (d) => `${Z.DAY[(d - 1) % 7]} ${d}`;
+const state = {
+  event: "3200m", level: "hs", transition: false, status: "healthy",
+  meets: new Set([13, 27]), missed: new Set(), bad: new Set(), big: null,
+  hardDays: new Set([1]), area: "Before races", struggles: new Set(["Nerves"]), weak: new Set(),
+};
+const redraws = [];
+function chips(id, options, isOn, onPick, multi) {
+  const el = document.getElementById(id);
+  const list = () => (typeof options === "function" ? options() : options);
+  const draw = () => {
+    const o = list();
+    el.innerHTML = o.length
+      ? o.map(([v, l], i) => `<label><input type="${multi ? "checkbox" : "radio"}" name="${id}" data-i="${i}" ${isOn(v) ? "checked" : ""}>${esc(l)}</label>`).join("")
+      : `<span class="note">Add a meet first.</span>`;
+  };
+  el.addEventListener("change", (e) => { onPick(list()[+e.target.dataset.i][0], e.target); redrawAll(); runTry(); });
+  redraws.push(draw);
+  draw();
+}
+function redrawAll() { redraws.forEach((f) => f()); drawPick(); drawMiss(); }
+const toggle = (set, max) => (v, t) => {
+  if (t.checked && max && set.size >= max) return;
+  t.checked ? set.add(v) : set.delete(v);
+};
+const meetList = () => [...state.meets].sort((a, b) => a - b);
+const topicsFor = (area) => Z.AREAS.find(([a]) => a === area)[1].filter((t) => !(state.level === "adult" && t === "Student-Athlete Balance"));
+
+chips("event", Z.EVENTS.map((e) => [e, e]), (v) => state.event === v, (v) => (state.event = v));
+chips("level", [["hs", "High school"], ["college", "College"], ["adult", "Adult"]], (v) => state.level === v, (v) => {
+  state.level = v;
+  if (v === "adult") { state.struggles.delete("Student-Athlete Balance"); state.weak.delete("Student-Athlete Balance"); }
+});
+chips("transition", [[false, "No"], [true, "Yes"]], (v) => state.transition === v, (v) => (state.transition = v));
+chips("status", [["healthy", "Healthy"], ["injured", "Injured / coming back"]], (v) => state.status === v, (v) => (state.status = v));
+chips("hard", Z.DAY.map((d, i) => [i, d]), (v) => state.hardDays.has(v), toggle(state.hardDays), true);
+chips("area", Z.AREAS.map(([a]) => [a, a]), (v) => state.area === v, (v) => {
+  if (state.area !== v) state.struggles.clear();
+  state.area = v;
+});
+chips("strug", () => topicsFor(state.area).map((t) => [t, `"${PHRASE[t]}"`]), (v) => state.struggles.has(v), toggle(state.struggles, 2), true);
+chips("big", () => (state.meets.size ? [[null, "None"], ...meetList().map((d) => [d, dayLabel(d)])] : []), (v) => state.big === v, (v) => (state.big = v));
+chips("bad", () => meetList().map((d) => [d, dayLabel(d)]), (v) => state.bad.has(v), toggle(state.bad), true);
+
+const weakEl = document.getElementById("weak");
+function drawWeak() {
+  weakEl.innerHTML = Z.AREAS.map(([a]) => `<div class="grp">${esc(a)}</div><div class="chips">` +
+    topicsFor(a).map((t) => `<label><input type="checkbox" data-t="${esc(t)}" ${state.weak.has(t) ? "checked" : ""}>${esc(t)}</label>`).join("") + `</div>`).join("");
+}
+weakEl.addEventListener("change", (e) => { toggle(state.weak, 2)(e.target.dataset.t, e.target); redrawAll(); runTry(); });
+redraws.push(drawWeak);
+drawWeak();
+
+function grid(el, cls, onTap) {
+  el.addEventListener("click", (e) => { const d = +e.target.dataset.d; if (d) { onTap(d); redrawAll(); runTry(); } });
+  return () => {
+    let h = Z.DAY.map((d) => `<div class="hd">${d}</div>`).join("");
+    for (let d = 1; d <= 35; d++) { const c = cls(d); h += `<button data-d="${d}" class="${c[0]}">${d}${c[1] || ""}</button>`; }
+    el.innerHTML = h;
+  };
+}
+const drawPick = grid(document.getElementById("pick"),
+  (d) => (state.meets.has(d) ? [state.bad.has(d) ? "bad" : "meet", state.big === d ? " ★" : ""] : [""]),
+  (d) => {
+    if (state.meets.has(d)) { state.meets.delete(d); state.bad.delete(d); if (state.big === d) state.big = null; }
+    else { state.meets.add(d); state.missed.delete(d); }
+  });
+const drawMiss = grid(document.getElementById("missPick"),
+  (d) => [state.missed.has(d) ? "miss" : ""],
+  (d) => (state.missed.has(d) ? state.missed.delete(d) : state.missed.add(d)));
+document.getElementById("clearAll").onclick = () => { state.meets.clear(); state.bad.clear(); state.big = null; redrawAll(); runTry(); };
+
+function runTry() {
+  const ratings = {};
+  state.weak.forEach((t) => (ratings[t] = 1));
+  const r = Z.build({
+    event: state.event, level: state.level, transition: state.transition, status: state.status, nightBefore: NB.rule,
+    meets: [...state.meets], missed: [...state.missed], badRaces: [...state.bad],
+    bigMeet: state.meets.has(state.big) ? state.big : null,
+    hardDays: [...state.hardDays], struggles: [...state.struggles], ratings,
+    days: state.meets.size ? undefined : 35,
+  });
+  renderCal(document.getElementById("tryCal"), document.getElementById("tryStats"), r);
+}
+document.getElementById("athleteView").addEventListener("change", runTry);
+drawPick(); drawMiss(); runTry();
+
+/* ---------- What this changes ---------- */
+document.getElementById("try").addEventListener("click", (e) => {
+  const b = e.target.closest(".whybtn"); if (!b) return;
+  const info = b.closest(".row").querySelector(".info");
+  info.hidden = !info.hidden;
+  b.setAttribute("aria-expanded", !info.hidden);
+});
+
+/* ---------- Tabs ---------- */
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === b.dataset.tab));
+}));
+</script>
+</body>
+</html>
