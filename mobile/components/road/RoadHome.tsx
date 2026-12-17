@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   RefreshControl,
@@ -7,7 +7,6 @@ import {
   Text,
   TouchableOpacity,
   View,
-  type LayoutChangeEvent,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -27,13 +26,12 @@ import { DoneCard } from './DoneCard';
 import { RoadHeader } from './RoadHeader';
 import { RoadPath } from './RoadPath';
 import { RoadPushPrompt } from './RoadPushPrompt';
+import { RoadScene } from './RoadScene';
 import { TodayCard } from './TodayCard';
 import { WeekStrip } from './WeekStrip';
 
 const TAB_ROW_HEIGHT = 56;
-/** Keep one past day visible above today when scrolling to it. */
-const SCROLL_LEAD = 72;
-const SCROLL_TOP_PAD = 8;
+const SCROLL_TOP_PAD = 12;
 
 function RoadHomeSkeleton() {
   return (
@@ -54,10 +52,6 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   const userId = session?.user?.id ?? null;
   const { totalCompletions, streak } = useRoadHeaderStats();
   const [refreshing, setRefreshing] = useState(false);
-  const [cardHeight, setCardHeight] = useState(0);
-  const [todayY, setTodayY] = useState<number | null>(null);
-  const scrollRef = useRef<ScrollView>(null);
-  const scrolledForRef = useRef<string | null>(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -65,15 +59,7 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
     }, []),
   );
 
-  // Scroll today into view once per mount (and once per new day).
   const todayDate = road.today.date;
-  useEffect(() => {
-    if (todayY == null || cardHeight === 0 || scrolledForRef.current === todayDate) return;
-    scrolledForRef.current = todayDate;
-    const y = Math.max(0, SCROLL_TOP_PAD + todayY - SCROLL_LEAD);
-    const timer = setTimeout(() => scrollRef.current?.scrollTo({ y, animated: false }), 0);
-    return () => clearTimeout(timer);
-  }, [todayY, cardHeight, todayDate]);
 
   // Home-screen widget snapshot. Mirrors LegacyHome: written when the data changes, never with an
   // unknown streak (so a failed fetch can't overwrite a good value with 0). Skipped while lapsed so
@@ -166,7 +152,6 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
     setRefreshing(false);
   }, []);
 
-  const cardBottom = TAB_ROW_HEIGHT + insets.bottom + 12;
   const reflection = road.pending_reflection;
 
   return (
@@ -176,76 +161,80 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
         <View style={styles.week}>
           <WeekStrip week={road.week} />
         </View>
-        {reflection ? (
-          <TouchableOpacity
-            style={styles.notice}
-            activeOpacity={0.85}
-            onPress={() => router.push(`/road-reflection?meetId=${encodeURIComponent(reflection.id)}` as any)}
-            accessibilityRole="button"
-          >
-            <Text style={styles.noticeText}>{`[How did ${reflection.name ?? 'your meet'} go?]`}</Text>
-            <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-          </TouchableOpacity>
-        ) : null}
-        {road.needs_finish_setup ? (
-          <TouchableOpacity
-            style={styles.notice}
-            activeOpacity={0.85}
-            onPress={() => router.push('/road-finish' as any)}
-            accessibilityRole="button"
-          >
-            <Text style={styles.noticeText}>[Finish your road]</Text>
-            <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-          </TouchableOpacity>
-        ) : null}
-        {road.season_complete ? (
-          <View style={styles.notice}>
-            <Text style={styles.noticeText}>[Season complete]</Text>
-            <TouchableOpacity
-              onPress={() => router.push('/road-meets' as any)}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              accessibilityRole="button"
-            >
-              <Text style={styles.noticeAction}>Add a meet</Text>
-            </TouchableOpacity>
-          </View>
-        ) : null}
       </View>
 
       <ScrollView
-        ref={scrollRef}
         style={styles.flex}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: cardHeight + cardBottom + 24 },
-        ]}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: TAB_ROW_HEIGHT + insets.bottom + 24 }]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.accent} />
         }
       >
-        <RoadPath
-          days={road.days}
-          onStartToday={road.today.lesson?.id ? handleTodayRow : undefined}
-          onTodayLayout={setTodayY}
-        />
-        {isTester ? (
-          <TouchableOpacity style={styles.resetBtn} onPress={confirmReset} accessibilityRole="button">
-            <Text style={styles.resetText}>Reset my road (tester)</Text>
-          </TouchableOpacity>
+        {reflection || road.needs_finish_setup || road.season_complete ? (
+          <View style={styles.notices}>
+          {reflection ? (
+            <TouchableOpacity
+              style={styles.notice}
+              activeOpacity={0.85}
+              onPress={() => router.push(`/road-reflection?meetId=${encodeURIComponent(reflection.id)}` as any)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.noticeText}>{`[How did ${reflection.name ?? 'your meet'} go?]`}</Text>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+            </TouchableOpacity>
+          ) : null}
+          {road.needs_finish_setup ? (
+            <TouchableOpacity
+              style={styles.notice}
+              activeOpacity={0.85}
+              onPress={() => router.push('/road-finish' as any)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.noticeText}>[Finish your road]</Text>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+            </TouchableOpacity>
+          ) : null}
+          {road.season_complete ? (
+            <View style={styles.notice}>
+              <Text style={styles.noticeText}>[Season complete]</Text>
+              <TouchableOpacity
+                onPress={() => router.push('/road-meets' as any)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+              >
+                <Text style={styles.noticeAction}>Add a meet</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+          </View>
         ) : null}
+
+        <RoadScene road={road} onAddMeet={() => router.push('/road-meets' as any)}>
+          {todayDone ? (
+            <DoneCard day={road.today} quote={road.quote} onPractice={() => openLesson(true)} />
+          ) : (
+            <TodayCard day={road.today} onStart={() => openLesson(false)} />
+          )}
+        </RoadScene>
+
+        <View style={styles.listSection}>
+          <Text style={styles.sectionTitle}>
+            {road.next_meet ? `[Every day to ${road.next_meet.name ?? 'your meet'}]` : '[Your next 7 days]'}
+          </Text>
+          <RoadPath
+            days={road.days}
+            compact
+            onStartToday={road.today.lesson?.id ? handleTodayRow : undefined}
+          />
+          {isTester ? (
+            <TouchableOpacity style={styles.resetBtn} onPress={confirmReset} accessibilityRole="button">
+              <Text style={styles.resetText}>Reset my road (tester)</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
       </ScrollView>
 
-      <View
-        style={[styles.cardWrap, { bottom: cardBottom }]}
-        onLayout={(e: LayoutChangeEvent) => setCardHeight(Math.round(e.nativeEvent.layout.height))}
-      >
-        {todayDone ? (
-          <DoneCard day={road.today} quote={road.quote} onPractice={() => openLesson(true)} />
-        ) : (
-          <TodayCard day={road.today} onStart={() => openLesson(false)} />
-        )}
-      </View>
 
       <RoadPushPrompt userId={userId} totalCompletions={totalCompletions} />
     </View>
@@ -302,13 +291,22 @@ const styles = StyleSheet.create({
     color: colors.accentLight,
   },
   scrollContent: {
-    paddingHorizontal: 20,
     paddingTop: SCROLL_TOP_PAD,
   },
-  cardWrap: {
-    position: 'absolute',
-    left: 18,
-    right: 18,
+  notices: {
+    paddingHorizontal: 20,
+    marginBottom: 12,
+  },
+  listSection: {
+    paddingHorizontal: 20,
+    paddingTop: 26,
+  },
+  sectionTitle: {
+    marginBottom: 8,
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '700',
+    color: colors.textPrimary,
   },
   resetBtn: {
     alignSelf: 'center',
