@@ -14,7 +14,20 @@ export const ONBOARDING_PROGRESS = {
   /** Tutorial wizard: 3 steps → 11–13. */
   tutorialStart: 11,
   sportSelection: 14,
+  /** Road branch ("What's your sport?"), right after unlockedPotential. The road flow has its own total. */
+  roadSport: 5,
 } as const;
+
+/**
+ * Progress for the road onboarding screens. `index` is the 0-based position in the flow's current
+ * screen sequence, `count` its length; the total leaves one slot for the paywall.
+ */
+export function getRoadOnboardingProgress(index: number, count: number): { step: number; total: number } {
+  return {
+    step: ONBOARDING_PROGRESS.roadSport + index + 1,
+    total: ONBOARDING_PROGRESS.roadSport + count + 1,
+  };
+}
 
 /**
  * Map intake question index to linear progress.

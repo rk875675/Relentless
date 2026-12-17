@@ -20,6 +20,7 @@ const VALID_ONBOARDING_SCREENS = new Set([
   'what-you-get', 'exercise-a', 'exercise-m', 'exercise-c',
   'study-a', 'study-b', 'social-proof', 'effort-response',
   'why-relentless', 'how-it-works',
+  'road-sport', 'road',
 ]);
 
 export default function WelcomeScreen() {

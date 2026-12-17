@@ -6,6 +6,7 @@ import { logMetaCompletedRegistration } from '@/lib/meta-events';
 import { trackOnboardingCompleted } from '@/lib/onboarding-analytics';
 import { trackPackActivated } from '@/lib/core-analytics';
 import { ONBOARDING_PROGRESS } from '@/lib/onboarding-progress';
+import { loadPendingRoadSetup, submitPendingRoadSetup } from '@/lib/road/onboarding';
 import {
   GRANT_CHIASSON_COACH_KEY,
   GRANT_CHIASSON_NAME,
@@ -38,6 +39,25 @@ export function runOnboardingCompletionExtras(userId: string): void {
       if (alreadyRan) return;
       AsyncStorage.setItem(ranKey, '1').catch(() => {});
 
+      // A distance runner who finished road onboarding: send their road answers (non-blocking, errors swallowed;
+      // /road-setup retries if this fails). They never started Grant's pack, so no "pack activated" below.
+      loadPendingRoadSetup()
+        .catch(() => null)
+        .then((pendingRoad) => {
+          if (!pendingRoad) {
+            trackPackActivated({
+              program_id: GRANT_SPRINT_PROGRAM_ID,
+              program_key: GRANT_SPRINT_PROGRAM_KEY,
+              program_title: GRANT_SPRINT_PROGRAM_TITLE,
+              coach_key: GRANT_CHIASSON_COACH_KEY,
+              coach_name: GRANT_CHIASSON_NAME,
+              source: 'onboarding',
+            });
+            return;
+          }
+          submitPendingRoadSetup().catch(() => {});
+        });
+
       loadOnboardingAnswers()
         .then((answers) => {
           const journalAnswer = answers.grantJournalAnswer?.trim();
@@ -53,14 +73,7 @@ export function runOnboardingCompletionExtras(userId: string): void {
         source_route: '/signup',
         post_paywall: true,
       });
-      // Default daily pack is Grant's sprint — users never tap "activate" for it.
-      trackPackActivated({
-        program_id: GRANT_SPRINT_PROGRAM_ID,
-        program_key: GRANT_SPRINT_PROGRAM_KEY,
-        program_title: GRANT_SPRINT_PROGRAM_TITLE,
-        coach_key: GRANT_CHIASSON_COACH_KEY,
-        coach_name: GRANT_CHIASSON_NAME,
-        source: 'onboarding',
-      });
+      // The default daily pack, Grant's sprint, is tracked above once the road check settles
+      // (users never tap "activate" for it).
     });
 }
