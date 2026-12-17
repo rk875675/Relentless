@@ -75,7 +75,18 @@ export const SetupAnswersSchema = z
   });
 
 export const SetupRequestSchema = z.object({ mode: SourceSchema, answers: SetupAnswersSchema }).strict();
-export const PreviewRequestSchema = z.object({ answers: SetupAnswersSchema }).strict();
+/** Current M/A/C of an existing athlete: each 0-100, rounded to an integer. */
+const StartScoresSchema = z
+  .object({
+    mindfulness: z.number().min(0).max(100).transform(Math.round),
+    acceptance: z.number().min(0).max(100).transform(Math.round),
+    commitment: z.number().min(0).max(100).transform(Math.round),
+  })
+  .strict();
+
+export const PreviewRequestSchema = z
+  .object({ answers: SetupAnswersSchema, start: StartScoresSchema.nullable().optional() })
+  .strict();
 export const EventRequestSchema = z.object({ runs_distance: z.boolean() }).strict();
 
 export const FinishSetupRequestSchema = z

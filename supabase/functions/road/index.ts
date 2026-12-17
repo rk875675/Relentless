@@ -263,7 +263,7 @@ async function handlePreview(db: Db, req: Request, requestId: string): Promise<R
   } catch {
     // Titles fall back to the catalog; the preview does not need the database.
   }
-  return ok(buildPreview(body.answers, localToday(req), lessons), requestId);
+  return ok(buildPreview(body.answers, localToday(req), lessons, body.start ?? null), requestId);
 }
 
 async function handleGet(ctx: Ctx): Promise<Response> {

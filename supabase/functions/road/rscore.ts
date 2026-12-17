@@ -28,28 +28,28 @@ const scale = () => SCALE.map((o) => ({ ...o }));
 export const EVAL_QUESTIONS: readonly EvalQuestionDef[] = [
   {
     key: "refocus_mid_run",
-    text: "When your mind drifts during a hard run or race, how often do you notice it and bring your focus back?",
+    text: "When your mind drifts mid-race, how often can you bring it back?",
     options: scale(),
     feeds: ["mindfulness"],
     reverse: false,
   },
   {
     key: "hard_feelings_stay",
-    text: "When a run feels hard, or you feel nervous before a race, how often can you let those feelings be there and keep going?",
+    text: "When nerves or pain hit, how often can you let them be and keep going?",
     options: scale(),
     feeds: ["acceptance"],
     reverse: false,
   },
   {
     key: "do_the_work",
-    text: "How often do you do the training your goals need, even on days you don't feel like it?",
+    text: "How often do you put in the work, even when you don't feel like it?",
     options: scale(),
     feeds: ["commitment"],
     reverse: false,
   },
   {
     key: "after_bad_race",
-    text: "After a bad run or race, how often do you look at what happened calmly instead of being hard on yourself?",
+    text: "After a bad race, how often can you look back calmly instead of beating yourself up?",
     options: scale(),
     feeds: ["mindfulness", "acceptance"],
     reverse: false,

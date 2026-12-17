@@ -2,6 +2,8 @@ import { assert, assertEquals, assertThrows } from "https://deno.land/std@0.224.
 import { lessonNumbersOf, LESSON } from "../_shared/road/catalog.ts";
 import { addDays, daysBetween } from "../_shared/road/dates.ts";
 import { buildRoad, ENGINE_VERSION, excludedLessons } from "../_shared/road/engine.ts";
+import { scoreRScore } from "./rscore.ts";
+import type { RoadDay } from "./types.ts";
 import {
   type ActiveRoadInput,
   buildActiveRoad,
@@ -12,6 +14,7 @@ import {
   effectiveToday,
   engineProfileOf,
   makeQuote,
+  projectRScore,
   type RoadLessonRow,
   type RoadMeetRow,
   type RoadProfileRow,
@@ -662,4 +665,109 @@ Deno.test("preview: hard day defaults to Tuesday and transition is off", () => {
 Deno.test("a start date after the local date is clamped (no throw); runRoad itself rejects today before start", () => {
   buildActiveRoad({ snapshot: snap({ profile: profile({ started_local_date: "2027-01-01" }) }), today: THU, ...NO_EXTRAS });
   assertThrows(() => runRoad(snap(), "2026-12-01", "2026-12-02")); // today before start: engine guard
+});
+
+// ---------------------------------------------------------------------------
+// Projection (R Score if every day's lesson is done)
+// ---------------------------------------------------------------------------
+
+const ALL3 = ["mindfulness", "acceptance", "commitment"] as const;
+
+function tagged(tags: (n: number) => readonly ("mindfulness" | "acceptance" | "commitment")[]): RoadLessonRow[] {
+  return LESSONS.map((l) => ({ ...l, tags: tags(l.sequence) }));
+}
+
+/** n consecutive days from THU; `lessonOn` gives the lesson number for a day index (null = no lesson). */
+function fakeDays(n: number, lessonOn: (i: number) => number | null = (i) => i + 1) {
+  return Array.from({ length: n }, (_, i) => {
+    const num = lessonOn(i);
+    return {
+      date: addDays(THU, i),
+      day_number: i + 1,
+      weekday: weekdayName(addDays(THU, i)),
+      status: "upcoming" as const,
+      kind: "weekly" as const,
+      lesson: num === null ? null : { number: num } as unknown as RoadDay["lesson"],
+      meet: null,
+    };
+  });
+}
+
+const S35 = { mindfulness: 35, acceptance: 35, commitment: 35 };
+
+Deno.test("projection: all-three-tag lessons add +8 to each part per day", () => {
+  const p = projectRScore(S35, fakeDays(3), tagged(() => ALL3));
+  assertEquals(p.start, { value: 35, mindfulness: 35, acceptance: 35, commitment: 35 });
+  assertEquals(p.points, [
+    { date: THU, value: 35 }, // Day 1 before any lesson
+    { date: THU, value: 43 },
+    { date: addDays(THU, 1), value: 51 },
+    { date: addDays(THU, 2), value: 59 },
+  ]);
+  assertEquals(p.end, { value: 59, mindfulness: 59, acceptance: 59, commitment: 59 });
+});
+
+Deno.test("projection: a single-tag lesson adds +8 to one part (about +2.67 R)", () => {
+  const p = projectRScore(S35, fakeDays(3), tagged(() => ["acceptance"]));
+  // parts: A 43, 51, 59 with M = C = 35 -> R = round((70 + A) / 3)
+  assertEquals(p.points.map((x) => x.value), [35, 38, 40, 43]);
+  assertEquals(p.end, { value: 43, mindfulness: 35, acceptance: 59, commitment: 35 });
+});
+
+Deno.test("projection: each part is capped at 100", () => {
+  const p = projectRScore({ mindfulness: 95, acceptance: 50, commitment: 100 }, fakeDays(2), tagged(() => ALL3));
+  assertEquals(p.end, { value: Math.round((100 + 66 + 100) / 3), mindfulness: 100, acceptance: 66, commitment: 100 });
+  const full = projectRScore({ mindfulness: 100, acceptance: 100, commitment: 100 }, fakeDays(5), tagged(() => ALL3));
+  assertEquals(full.points.map((x) => x.value), [100, 100, 100, 100, 100, 100]);
+});
+
+Deno.test("projection: no-lesson days and untagged lessons repeat the previous value", () => {
+  const days = fakeDays(4, (i) => (i === 1 ? null : i === 2 ? 3 : 1));
+  const p = projectRScore(S35, days, tagged((n) => (n === 3 ? [] : ALL3)));
+  assertEquals(p.points.map((x) => x.value), [35, 43, 43, 43, 51]);
+  assertEquals(p.points.length, days.length + 1);
+  assertEquals(projectRScore(S35, fakeDays(2), LESSONS).points.map((x) => x.value), [35, 35, 35]); // no tags loaded
+});
+
+Deno.test("projection: start override is rounded and clamped; points follow it", () => {
+  const p = projectRScore({ mindfulness: 20.4, acceptance: 30, commitment: 140 }, fakeDays(1), tagged(() => ["mindfulness"]));
+  assertEquals(p.start, { value: 50, mindfulness: 20, acceptance: 30, commitment: 100 });
+  assertEquals(p.end, { value: 53, mindfulness: 28, acceptance: 30, commitment: 100 });
+  assertEquals(p.points, [{ date: THU, value: 50 }, { date: THU, value: 53 }]);
+});
+
+Deno.test("projection: R rounds the part average (no drift from fractions)", () => {
+  // M 1 -> 9 with A = C = 1: R = round(11 / 3) = 4; two days: M 17 -> round(19 / 3) = 6.
+  const p = projectRScore({ mindfulness: 1, acceptance: 1, commitment: 1 }, fakeDays(2), tagged(() => ["mindfulness"]));
+  assertEquals(p.points.map((x) => x.value), [1, 4, 6]);
+});
+
+Deno.test("projection: no days -> no points, end = start", () => {
+  const p = projectRScore(S35, [], tagged(() => ALL3));
+  assertEquals(p.points, []);
+  assertEquals(p.end, p.start);
+});
+
+Deno.test("preview: projection starts from the eval scores, runs through every preview day, and ends capped", () => {
+  const lessons = tagged(() => ALL3);
+  const p = buildPreview({ ...ANSWERS, eval: null, meets: [{ kind: "meet", name: null, date: addDays(THU, 13) }] }, THU, lessons);
+  assertEquals(p.days.length, 14);
+  assertEquals(p.projection.start, { value: 35, mindfulness: 35, acceptance: 35, commitment: 35 });
+  assertEquals(p.projection.points.length, 15);
+  assertEquals(p.projection.points[0], { date: THU, value: 35 });
+  assertEquals(p.projection.points[1], { date: THU, value: 43 });
+  assertEquals(p.projection.points[14].date, addDays(THU, 13));
+  assertEquals(p.projection.points[14].value, 100);
+  assertEquals(p.projection.end, { value: 100, mindfulness: 100, acceptance: 100, commitment: 100 });
+  assertEquals(p.r_score.value, 35);
+});
+
+Deno.test("preview: start overrides the eval as the projection start (r_score still from the eval)", () => {
+  const p = buildPreview(ANSWERS, THU, tagged(() => ["commitment"]), { mindfulness: 10, acceptance: 20, commitment: 30 });
+  assertEquals(p.projection.start, { value: 20, mindfulness: 10, acceptance: 20, commitment: 30 });
+  assertEquals(p.r_score, { value: 54, mindfulness: 54, acceptance: 48, commitment: 60 });
+  assertEquals(p.projection.points.length, p.days.length + 1);
+  const last = p.projection.end;
+  assertEquals([last.mindfulness, last.acceptance, last.commitment], [10, 20, Math.min(100, 30 + 8 * p.days.filter((d) => d.lesson).length)]);
+  assertEquals(buildPreview(ANSWERS, THU, LESSONS, null).projection.start, scoreRScore(ANSWERS.eval));
 });

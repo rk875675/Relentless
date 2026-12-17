@@ -91,3 +91,12 @@ Deno.test("rScoreFromScores: non-finite inputs count as 0", () => {
   assertEquals(rScoreFromScores(NaN, Infinity, 30).mindfulness, 0);
   assertEquals(rScoreFromScores(NaN, Infinity, 30).acceptance, 0);
 });
+
+Deno.test("rscore: shortened question texts", () => {
+  assertEquals(EVAL_QUESTIONS.map((q) => q.text), [
+    "When your mind drifts mid-race, how often can you bring it back?",
+    "When nerves or pain hit, how often can you let them be and keep going?",
+    "How often do you put in the work, even when you don't feel like it?",
+    "After a bad race, how often can you look back calmly instead of beating yourself up?",
+  ]);
+});

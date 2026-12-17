@@ -204,6 +204,8 @@ export interface SetupRequest {
 
 export interface PreviewRequest {
   answers: SetupAnswers;
+  // Existing athletes' current M/A/C (0-100); when absent or null the start comes from the R Score answers.
+  start?: { mindfulness: number; acceptance: number; commitment: number } | null;
 }
 
 export interface PreviewResponse {
@@ -212,6 +214,9 @@ export interface PreviewResponse {
   r_score: RScore;
   first_meet: Meet | null;
   days: RoadDay[]; // Day 1 = today, through the first meet (or today + 7 with none)
+  // The R Score if the athlete does every day's lesson. points[0] = Day 1 before any lesson,
+  // then one point per preview day (the value after that day's lesson).
+  projection: { start: RScore; end: RScore; points: { date: Ymd; value: number }[] };
 }
 
 export interface EventRequest {

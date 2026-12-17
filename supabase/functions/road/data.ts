@@ -5,7 +5,7 @@
 import type { createServiceClient } from "../_shared/supabase.ts";
 import type { EngineCompletion } from "../_shared/road/engine.ts";
 import type { MeetKind, MeetResult, OldPack, RoadSource, Ymd } from "./types.ts";
-import type { RoadLessonRow, RoadMeetRow, RoadProfileRow } from "./view.ts";
+import { MAC_TAGS, type MacTag, type RoadLessonRow, type RoadMeetRow, type RoadProfileRow } from "./view.ts";
 
 export type Db = ReturnType<typeof createServiceClient>;
 
@@ -39,6 +39,21 @@ export async function loadRoadLessons(db: Db): Promise<RoadLessonRow[]> {
     .eq("program_id", ROAD_PROGRAM_ID)
     .order("sequence", { ascending: true });
   if (error) fail("lessons.select", error);
+
+  // MAC tags per lesson (lesson_categories), cached with the lesson rows.
+  const tagsById = new Map<string, MacTag[]>();
+  const { data: cats, error: catError } = await db
+    .from("lesson_categories")
+    .select("lesson_id, category")
+    .in("lesson_id", (data ?? []).map((r: { id: string }) => r.id));
+  if (catError) fail("lesson_categories.select", catError);
+  for (const c of (cats ?? []) as { lesson_id: string; category: string }[]) {
+    if (!MAC_TAGS.includes(c.category as MacTag)) continue;
+    const list = tagsById.get(c.lesson_id) ?? [];
+    if (!list.includes(c.category as MacTag)) list.push(c.category as MacTag);
+    tagsById.set(c.lesson_id, list);
+  }
+
   const rows: RoadLessonRow[] = (data ?? [])
     .filter((r: { sequence: number | null }) => typeof r.sequence === "number")
     .map((r: { id: string; sequence: number; title: string | null; duration_seconds: number | null }) => ({
@@ -46,6 +61,7 @@ export async function loadRoadLessons(db: Db): Promise<RoadLessonRow[]> {
       sequence: r.sequence,
       title: r.title ?? null,
       duration_seconds: r.duration_seconds ?? null,
+      tags: tagsById.get(r.id) ?? [],
     }));
   lessonCache = { at: Date.now(), rows };
   return rows;

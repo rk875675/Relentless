@@ -140,6 +140,20 @@ Deno.test("PreviewRequest wraps the same answers", () => {
   assert(!ok(PreviewRequestSchema, ANSWERS));
 });
 
+Deno.test("PreviewRequest start: strict 0-100 M/A/C, rounded, optional or null", () => {
+  const start = { mindfulness: 20.4, acceptance: 30.5, commitment: 100 };
+  assert(ok(PreviewRequestSchema, { answers: ANSWERS, start: null }));
+  assert(ok(PreviewRequestSchema, { answers: ANSWERS, start }));
+  const parsed = PreviewRequestSchema.parse({ answers: ANSWERS, start });
+  assertEquals(parsed.start, { mindfulness: 20, acceptance: 31, commitment: 100 });
+  assert(ok(PreviewRequestSchema, { answers: ANSWERS, start: { mindfulness: 0, acceptance: 0, commitment: 0 } }));
+  assert(!ok(PreviewRequestSchema, { answers: ANSWERS, start: { ...start, commitment: 100.5 } }));
+  assert(!ok(PreviewRequestSchema, { answers: ANSWERS, start: { ...start, mindfulness: -1 } }));
+  assert(!ok(PreviewRequestSchema, { answers: ANSWERS, start: { ...start, acceptance: "5" } }));
+  assert(!ok(PreviewRequestSchema, { answers: ANSWERS, start: { mindfulness: 1, acceptance: 1 } }));
+  assert(!ok(PreviewRequestSchema, { answers: ANSWERS, start: { ...start, extra: 1 } }));
+});
+
 Deno.test("EventRequest", () => {
   assert(ok(EventRequestSchema, { runs_distance: true }));
   assert(ok(EventRequestSchema, { runs_distance: false }));

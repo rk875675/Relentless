@@ -30,6 +30,7 @@ import type {
   RoadDay,
   RoadProfileAnswers,
   RoadSource,
+  RScore,
   SetupAnswers,
   StruggleArea,
   TopicColor,
@@ -48,7 +49,12 @@ export interface RoadLessonRow {
   sequence: number;
   title: string | null;
   duration_seconds: number | null;
+  /** MAC tags from lesson_categories; absent or empty means the lesson moves no score. */
+  tags?: readonly MacTag[];
 }
+
+export const MAC_TAGS = ["mindfulness", "acceptance", "commitment"] as const;
+export type MacTag = (typeof MAC_TAGS)[number];
 
 export interface RoadProfileRow {
   source: RoadSource;
@@ -433,11 +439,56 @@ export function buildRecalibration(before: RoadSnapshot, after: RoadSnapshot, lo
 
 export type SetupAnswersInput = Omit<SetupAnswers, "eval"> & { eval: Record<string, unknown> | null };
 
-/** Day 1 = today, nothing completed, profile from the answers, meets `preview-<index>`. */
+/** First completion of a tag in a day: the first step of complete_lesson's [8, 3.5, 2, 1, 0.5] gains. */
+const FIRST_COMPLETION_GAIN = 8;
+
+export type Projection = PreviewResponse["projection"];
+
+/**
+ * R Score if the athlete does every day's lesson. One lesson a day, so each of its tags is always the
+ * first completion of that tag that day (+8, capped at 100); they never miss, so no decay.
+ * points[0] = the first day before any lesson, then one point per day (value after that day).
+ */
+export function projectRScore(
+  start: { mindfulness: number; acceptance: number; commitment: number },
+  days: readonly RoadDay[],
+  lessons: readonly RoadLessonRow[],
+): Projection {
+  const tagsBySeq = new Map<number, readonly MacTag[]>();
+  for (const l of lessons) tagsBySeq.set(l.sequence, l.tags ?? []);
+
+  const startScore = rScoreFromScores(start.mindfulness, start.acceptance, start.commitment);
+  const parts: Record<MacTag, number> = {
+    mindfulness: startScore.mindfulness,
+    acceptance: startScore.acceptance,
+    commitment: startScore.commitment,
+  };
+  const now = (): RScore => rScoreFromScores(parts.mindfulness, parts.acceptance, parts.commitment);
+
+  const points: Projection["points"] = [];
+  if (days.length > 0) points.push({ date: days[0].date, value: startScore.value });
+  let end = startScore;
+  for (const d of days) {
+    if (d.lesson !== null) {
+      for (const tag of tagsBySeq.get(d.lesson.number) ?? []) {
+        parts[tag] = Math.min(100, parts[tag] + FIRST_COMPLETION_GAIN);
+      }
+    }
+    end = now();
+    points.push({ date: d.date, value: end.value });
+  }
+  return { start: startScore, end, points };
+}
+
+/**
+ * Day 1 = today, nothing completed, profile from the answers, meets `preview-<index>`.
+ * `start` (an existing athlete's current M/A/C) overrides the R Score answers as the projection's start.
+ */
 export function buildPreview(
   answers: SetupAnswersInput,
   today: Ymd,
   lessons: readonly RoadLessonRow[],
+  start?: { mindfulness: number; acceptance: number; commitment: number } | null,
 ): PreviewResponse {
   const profile: RoadProfileRow = {
     source: "onboarding",
@@ -470,11 +521,14 @@ export function buildPreview(
   const upcoming = meetRows.filter((m) => m.meet_date >= today);
   const meetsById = new Map(upcoming.map((m) => [m.id, toMeet(m, today)] as const));
   const next = nextMeetRow(upcoming, today);
+  const days = result.days.map((d) => toRoadDay(d, card, meetsById));
+  const rScore = scoreRScore(answers.eval);
   return {
     engine_version: ENGINE_VERSION,
     today,
-    r_score: scoreRScore(answers.eval),
+    r_score: rScore,
     first_meet: next ? meetsById.get(next.id)! : null,
-    days: result.days.map((d) => toRoadDay(d, card, meetsById)),
+    days,
+    projection: projectRScore(start ?? rScore, days, lessons),
   };
 }
