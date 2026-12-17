@@ -463,6 +463,18 @@ const EVENT_MAP: Readonly<Record<string, string>> = {
   "Trail": "10K+",
 };
 
+/**
+ * Lesson numbers the scheduler never plans for this profile. Mirrors the `excluded` set in
+ * createScheduler: lesson 28 (Mile Check-in) for SHORT_EVENTS, and the whole
+ * Student-Athlete Balance topic for adults. `event` is an engine event (see eventForEngine).
+ */
+export function excludedLessons(profile: { event: string | null; level: EngineProfile["level"] }): number[] {
+  const out = new Set<number>();
+  if (profile.event !== null && SHORT_EVENTS.includes(profile.event)) out.add(28);
+  if (profile.level === "adult") lessonNumbersOf("Student-Athlete Balance").forEach((n) => out.add(n));
+  return [...out].sort((a, b) => a - b);
+}
+
 /** Map an app sub-event to one of the engine's EVENTS (null when unknown). */
 export function eventForEngine(subEvent: string | null): string | null {
   if (subEvent === null) return null;
