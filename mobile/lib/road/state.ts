@@ -94,11 +94,15 @@ async function hydrate(userId: string, gen: number): Promise<void> {
   });
 }
 
-/** Fetches GET /road, keeping the cached value on error. Concurrent calls share one request. */
-export function refreshRoad(): Promise<void> {
+/**
+ * Fetches GET /road, keeping the cached value on error. Concurrent calls share one request, unless
+ * `fresh` is set: then a request already in flight may predate the change the caller just made
+ * (e.g. the lesson's saved answers), so a new one starts after it settles.
+ */
+export function refreshRoad(options?: { fresh?: boolean }): Promise<void> {
   const userId = snapshot.userId;
   if (!userId) return Promise.resolve();
-  if (inFlight) return inFlight;
+  if (inFlight) return options?.fresh ? inFlight.then(() => refreshRoad()) : inFlight;
 
   const gen = generation;
   const version = writeVersion;

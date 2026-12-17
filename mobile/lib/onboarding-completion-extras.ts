@@ -41,21 +41,28 @@ export function runOnboardingCompletionExtras(userId: string): void {
 
       // A distance runner who finished road onboarding: send their road answers (non-blocking, errors swallowed;
       // /road-setup retries if this fails). They never started Grant's pack, so no "pack activated" below.
+      const trackGrantPack = () =>
+        trackPackActivated({
+          program_id: GRANT_SPRINT_PROGRAM_ID,
+          program_key: GRANT_SPRINT_PROGRAM_KEY,
+          program_title: GRANT_SPRINT_PROGRAM_TITLE,
+          coach_key: GRANT_CHIASSON_COACH_KEY,
+          coach_name: GRANT_CHIASSON_NAME,
+          source: 'onboarding',
+        });
       loadPendingRoadSetup()
         .catch(() => null)
         .then((pendingRoad) => {
           if (!pendingRoad) {
-            trackPackActivated({
-              program_id: GRANT_SPRINT_PROGRAM_ID,
-              program_key: GRANT_SPRINT_PROGRAM_KEY,
-              program_title: GRANT_SPRINT_PROGRAM_TITLE,
-              coach_key: GRANT_CHIASSON_COACH_KEY,
-              coach_name: GRANT_CHIASSON_NAME,
-              source: 'onboarding',
-            });
+            trackGrantPack();
             return;
           }
-          submitPendingRoadSetup().catch(() => {});
+          // 'none': the server said the road is not available for this account (switch off), so they are in today's app.
+          submitPendingRoadSetup()
+            .then((result) => {
+              if (result.status === 'none') trackGrantPack();
+            })
+            .catch(() => {});
         });
 
       loadOnboardingAnswers()

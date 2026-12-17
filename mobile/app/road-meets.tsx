@@ -59,6 +59,7 @@ function MeetsBody({ road }: { road: ActiveRoad }) {
   const [recalibration, setRecalibration] = useState<Recalibration | null>(null);
   const busyRef = useRef(false);
   const mounted = useRef(true);
+  const recalTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const upcoming = road.meets.filter((m) => m.days_until >= 0);
   const past = road.meets.filter((m) => m.days_until < 0).reverse();
@@ -69,6 +70,7 @@ function MeetsBody({ road }: { road: ActiveRoad }) {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      if (recalTimer.current) clearTimeout(recalTimer.current);
     };
   }, []);
 
@@ -78,6 +80,15 @@ function MeetsBody({ road }: { road: ActiveRoad }) {
       setError(null);
     }
   }, [sheet, road.meets]);
+
+  // The form sheet is a Modal that has just closed; iOS can drop a second Modal presented in the same moment,
+  // so the before/after view waits for the sheet's dismissal to finish.
+  const showRecalibration = (r: Recalibration) => {
+    if (recalTimer.current) clearTimeout(recalTimer.current);
+    recalTimer.current = setTimeout(() => {
+      if (mounted.current) setRecalibration(r);
+    }, 450);
+  };
 
   const openSheet = (id: string | null) => {
     if (busyRef.current) return;
@@ -102,7 +113,7 @@ function MeetsBody({ road }: { road: ActiveRoad }) {
       setRoadResponse(resp.road);
       if (!mounted.current) return;
       setSheet(null);
-      if (resp.recalibration) setRecalibration(resp.recalibration);
+      if (resp.recalibration) showRecalibration(resp.recalibration);
     } catch (err) {
       if (mounted.current) setError(errorText(err));
     } finally {
@@ -121,7 +132,7 @@ function MeetsBody({ road }: { road: ActiveRoad }) {
       setRoadResponse(resp.road);
       if (!mounted.current) return;
       setSheet(null);
-      if (resp.recalibration) setRecalibration(resp.recalibration);
+      if (resp.recalibration) showRecalibration(resp.recalibration);
     } catch (err) {
       if (mounted.current) setError(errorText(err));
     } finally {

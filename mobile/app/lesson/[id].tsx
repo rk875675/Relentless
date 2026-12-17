@@ -1454,6 +1454,8 @@ export default function LessonPlayerScreen() {
           : Array.from(roadAnswersRef.current.entries())
               .filter(([blockIndex, entry]) => blockIndex >= 0 && blockIndex <= 99 && entry.answer.trim().length > 0)
               .sort((a, b) => a[0] - b[0])
+              // The server takes at most 20; keep the last ones so the journal prompt (quoted on the Road) survives.
+              .slice(-20)
               .map(([blockIndex, entry]) => ({
                 block_index: blockIndex,
                 block_type: entry.type.slice(0, 40),
@@ -1464,7 +1466,8 @@ export default function LessonPlayerScreen() {
           void saveRoadAnswers({ lesson_id: currentLesson.id, answers: roadAnswers })
             .catch(() => {})
             .finally(() => {
-              void refreshRoad();
+              // `fresh`: Road Home's own focus refresh may already be in flight from before the answers landed.
+              void refreshRoad({ fresh: true });
             });
         } else {
           void refreshRoad();

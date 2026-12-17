@@ -101,7 +101,7 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
           void (async () => {
             try {
               await devResetRoad();
-              await refreshRoad();
+              await refreshRoad({ fresh: true });
             } catch (err) {
               Alert.alert('Could not reset', err instanceof Error ? err.message : 'Please try again.');
             }

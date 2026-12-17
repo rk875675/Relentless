@@ -364,6 +364,13 @@ async function runSubmit(): Promise<PendingSetupResult> {
     await clearRoadOnboarding();
     return { status: 'done', response: res.road };
   } catch (err) {
+    // The rollout switch is off for this account: there is no road to finish, so drop the record and
+    // leave them in today's app instead of retrying it forever.
+    if (err instanceof RoadApiError && err.code === 'ROAD_UNAVAILABLE') {
+      await clearPendingRoadSetup();
+      await clearRoadOnboarding();
+      return { status: 'none' };
+    }
     // The server may simply already have this road (an earlier attempt landed, or a second submit
     // raced this one). If it reports an active road, there is nothing left to send.
     try {
