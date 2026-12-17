@@ -476,7 +476,14 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
           />
         );
       case 'zoom':
-        return <ZoomStep preview={preview.state} onRetry={preview.retry} onContinue={goNext} />;
+        return (
+          <ZoomStep
+            preview={preview.state}
+            eventGroup={draft.event_group}
+            onRetry={preview.retry}
+            onContinue={goNext}
+          />
+        );
       case 'plan':
         return (
           <PlanStep

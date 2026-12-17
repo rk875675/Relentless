@@ -1,18 +1,17 @@
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { apiFetch } from '@/lib/api';
-import { getCached, setCached } from '@/lib/api-cache';
-import { HOME_PROGRAM_ANCHOR_HEADERS, getDeviceLocalCalendarYmd } from '@/lib/device-calendar';
-import { MEET_GOLD } from '@/lib/road/colors';
-import { diffDays } from '@/lib/road/format';
+import { useMemo } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import { getDeviceLocalCalendarYmd } from '@/lib/device-calendar';
 import type { RoadDraft } from '@/lib/road/onboarding';
 import type { AreaOption } from '@/lib/road/types';
 import { colors, spacing } from '@/lib/theme';
-import { RoadPath } from '../RoadPath';
-import { RScoreRing } from '../RScoreRing';
-import { formatMeetDate } from './MeetFormSheet';
+import { CheckRow, CourseThumb, DotRow, IconRow, ListRow, ValueCard, Card } from './plan/PlanCards';
+import { buildPlanModel, shortDate, type PlanModel } from './plan/planModel';
+import { ProjectionChart } from './plan/ProjectionChart';
+import { Reveal, Skeleton } from './plan/Reveal';
 import type { PreviewState } from './usePreview';
-import { ErrorNote, PrimaryButton, StepLayout, TextLinkButton, stepStyles, type FlowMode } from './ui';
+import { ErrorNote, PrimaryButton, TextLinkButton, type FlowMode } from './ui';
 
 type Props = {
   mode: FlowMode;
@@ -26,204 +25,243 @@ type Props = {
   error?: string | null;
 };
 
-type ProgressScores = {
-  mindfulness_score?: number;
-  acceptance_score?: number;
-  commitment_score?: number;
-};
-
-function scoreFromProgress(progress: ProgressScores | null): number | null {
-  if (!progress) return null;
-  const { mindfulness_score: m, acceptance_score: a, commitment_score: c } = progress;
-  if (typeof m !== 'number' || typeof a !== 'number' || typeof c !== 'number') return null;
-  return Math.round((m + a + c) / 3);
-}
-
-/** Migrated/switched users keep their earned scores; the R Score is their average (docs/PRD_zoe_road.md section 6). */
-function useCurrentRScore(enabled: boolean): number | null {
-  const [value, setValue] = useState<number | null>(() =>
-    enabled ? scoreFromProgress(getCached<ProgressScores>('/progress')) : null,
-  );
-
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    void apiFetch<ProgressScores>('/progress', { headers: { ...HOME_PROGRAM_ANCHOR_HEADERS } }).then((res) => {
-      if (cancelled || !res.data || res.error) return;
-      setCached('/progress', res.data);
-      const next = scoreFromProgress(res.data);
-      if (next !== null) setValue(next);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled]);
-
-  return value;
-}
-
 export function PlanStep({ mode, draft, areas, preview, onRetryPreview, onContinue, busy, error }: Props) {
   const isOnboarding = mode === 'onboarding';
-  const currentScore = useCurrentRScore(!isOnboarding);
-  const previewScore = preview.status === 'ready' ? preview.data.r_score.value : null;
-  const score = isOnboarding ? previewScore : currentScore;
+  const ready = preview.status === 'ready' ? preview.data : null;
+  const today = getDeviceLocalCalendarYmd();
+  const model = useMemo(() => (ready ? buildPlanModel(draft, areas, ready, today) : null), [ready, draft, areas, today]);
 
-  const area = areas.find((a) => a.key === draft.struggle_area) ?? null;
-  const firstMeet = draft.meets[0] ?? null;
-  const daysToMeet = firstMeet ? diffDays(getDeviceLocalCalendarYmd(), firstMeet.date) : null;
-  const meetName = firstMeet ? firstMeet.name ?? (firstMeet.kind === 'time_trial' ? '[Time trial]' : '[Meet]') : null;
-
-  let lessonsLine: string | null = null;
-  if (preview.status === 'ready') {
-    const n = preview.data.days.filter((d) => d.lesson !== null).length;
-    lessonsLine = firstMeet
-      ? `[${n} ${n === 1 ? 'lesson' : 'lessons'} to your first meet]`
-      : `[${n} ${n === 1 ? 'lesson' : 'lessons'} in your first week]`;
-  }
-
-  const startLabel = isOnboarding ? 'Continue' : 'Start this road';
+  const startLabel = isOnboarding ? '[Start my road]' : '[Start this road]';
   // Onboarding never waits on the preview (the road is built after signup); a failed preview must not trap the athlete.
   const continueDisabled = busy || (!isOnboarding && preview.status === 'loading');
 
   return (
-    <StepLayout
-      title="[Here's your plan]"
-      align="top"
-      footer={
-        <>
-          {error ? <ErrorNote message={error} /> : null}
-          <PrimaryButton label={startLabel} onPress={onContinue} disabled={continueDisabled} loading={busy} />
-        </>
-      }
-    >
-      <View style={styles.ringWrap}>
-        {score !== null ? (
-          <RScoreRing value={score} size="large" />
+    <View style={styles.root}>
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={styles.scroll}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        {model && ready ? (
+          <PlanContent model={model} />
+        ) : preview.status === 'error' ? (
+          <PlanError message={preview.error} onRetry={onRetryPreview} />
         ) : (
-          <View style={styles.ringPlaceholder}>
-            {preview.status === 'error' ? null : <ActivityIndicator color={colors.accentLight} />}
-          </View>
+          <PlanSkeleton />
         )}
-        <Text style={styles.ringLabel}>R Score</Text>
+      </ScrollView>
+
+      <View style={styles.footer} pointerEvents="box-none">
+        <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" pointerEvents="none">
+          <Defs>
+            <LinearGradient id="planFade" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor={colors.background} stopOpacity={0} />
+              <Stop offset="0.4" stopColor={colors.background} stopOpacity={1} />
+              <Stop offset="1" stopColor={colors.background} stopOpacity={1} />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width="100%" height="100%" fill="url(#planFade)" />
+        </Svg>
+        {error ? <ErrorNote message={error} /> : null}
+        <PrimaryButton label={startLabel} onPress={onContinue} disabled={continueDisabled} loading={busy} />
       </View>
-
-      <View style={[stepStyles.card, styles.profile]}>
-        <Text style={styles.cardTitle}>[Your performance profile]</Text>
-        <ProfileRow label="[Hardest area]" value={area ? area.label : '—'} />
-        <ProfileRow
-          label="[Sounds like you]"
-          value={draft.phrase_texts.length > 0 ? draft.phrase_texts.join('\n') : '—'}
-        />
-        <ProfileRow
-          label="[Weakest at]"
-          value={draft.weak_topics.length > 0 ? draft.weak_topics.join(', ') : '[None picked]'}
-          last
-        />
-      </View>
-
-      {firstMeet && meetName ? (
-        <View style={[stepStyles.card, styles.meetCard]}>
-          <Text style={styles.cardTitle}>[First meet]</Text>
-          <Text style={styles.meetName} numberOfLines={1}>
-            {meetName}
-          </Text>
-          <Text style={styles.meetMeta}>
-            {formatMeetDate(firstMeet.date)}
-            {daysToMeet !== null ? ` · ${daysToMeet === 0 ? 'Today' : `${daysToMeet} days away`}` : ''}
-          </Text>
-        </View>
-      ) : null}
-
-      {lessonsLine ? <Text style={styles.lessons}>{lessonsLine}</Text> : null}
-
-      <View style={[stepStyles.card, styles.pathCard]}>
-        {preview.status === 'ready' ? (
-          <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={false} contentContainerStyle={styles.pathPad}>
-            <RoadPath days={preview.data.days} compact />
-          </ScrollView>
-        ) : preview.status === 'loading' ? (
-          <View style={styles.pathEmpty}>
-            <ActivityIndicator color={colors.accentLight} />
-          </View>
-        ) : (
-          <View style={styles.pathEmpty}>
-            <ErrorNote message={preview.error} />
-            <TextLinkButton label="Try again" onPress={onRetryPreview} />
-          </View>
-        )}
-      </View>
-    </StepLayout>
-  );
-}
-
-function ProfileRow({ label, value, last }: { label: string; value: string; last?: boolean }) {
-  return (
-    <View style={[styles.profileRow, !last && styles.profileRowBorder]}>
-      <Text style={styles.profileKey}>{label}</Text>
-      <Text style={styles.profileValue}>{value}</Text>
     </View>
   );
 }
 
+function PlanContent({ model }: { model: PlanModel }) {
+  const endLabel = model.endDate ? shortDate(model.endDate) : null;
+  const meetPhrase = model.meetPhrase ?? 'your meet';
+  const hasChart = model.chart !== null;
+
+  return (
+    <>
+      <Reveal index={0} style={styles.hero}>
+        <View style={styles.eyebrowRow}>
+          <Ionicons name="sparkles" size={15} color={colors.textSecondary} />
+          <Text style={styles.eyebrow}>[Your road is ready]</Text>
+        </View>
+        <Text style={styles.headline}>
+          {hasChart ? `R Score ${model.scoreStart} \u2192 ` : 'R Score '}
+          <Text style={styles.headlineAccent}>{model.scoreEnd}</Text>
+          {endLabel ? ` by ${endLabel}` : ''}
+        </Text>
+      </Reveal>
+
+      <Reveal index={1}>
+        <Card>
+          <Text style={styles.chartTitle}>[Projected R Score]</Text>
+          {model.chart ? (
+            <View style={styles.chartWrap}>
+              <ProjectionChart
+                points={model.chart.points}
+                startValue={model.chart.start}
+                endValue={model.chart.end}
+                startLabel="Today"
+                endLabel={endLabel ?? ''}
+                hasMeet={model.hasMeet}
+              />
+            </View>
+          ) : null}
+          <View style={styles.checks}>
+            {model.raceWeekStart ? <CheckRow text={`[Your race week starts ${shortDate(model.raceWeekStart)}]`} /> : null}
+            {model.minutes !== null ? <CheckRow text={`[One lesson a day, about ${model.minutes} min]`} /> : null}
+            <CheckRow text={model.hasMeet ? `[Built around ${meetPhrase}]` : '[Built for your next 7 days]'} />
+          </View>
+        </Card>
+      </Reveal>
+
+      <Reveal index={2}>
+        <ValueCard
+          title="[Your road]"
+          big={`${model.totalDays}`}
+          bigSuffix={model.totalDays === 1 ? 'day' : 'days'}
+          note={model.hasMeet ? `[to ${meetPhrase}]` : '[One lesson a day, starting today]'}
+          right={<CourseThumb course={model.course} />}
+        />
+      </Reveal>
+
+      {model.areaLabel || model.focus.length > 0 ? (
+        <Reveal index={3}>
+          <ValueCard
+            title="[Your focus]"
+            big={model.areaLabel ?? undefined}
+            note={model.areaLabel ? '[Your hardest area]' : undefined}
+          >
+            {model.focus.map((f) => (
+              <DotRow key={f.topic} label={f.topic} color={f.color} />
+            ))}
+          </ValueCard>
+        </Reveal>
+      ) : null}
+
+      {model.hasMeet && model.raceWeek.length > 0 ? (
+        <Reveal index={4}>
+          <ValueCard
+            title="[Race week]"
+            big={`${model.raceWeek.length}`}
+            bigSuffix={model.raceWeek.length === 1 ? 'lesson' : 'lessons'}
+            note={`[Written for the days around ${meetPhrase}]`}
+          >
+            {model.raceWeek.map((r, i) => (
+              <ListRow key={r.key} label={r.title} value={r.dateLabel} last={i === model.raceWeek.length - 1} />
+            ))}
+          </ValueCard>
+        </Reveal>
+      ) : null}
+
+      <Reveal index={5}>
+        <ValueCard
+          title="[Every week]"
+          note="[Key Workout Plan is on Tuesday until you pick your hard days]"
+        >
+          {model.weekly.map((w, i) => (
+            <ListRow key={w.key} label={w.title} value={w.day} last={i === model.weekly.length - 1} />
+          ))}
+        </ValueCard>
+      </Reveal>
+
+      <Reveal index={6}>
+        <Card>
+          <Text style={styles.chartTitle}>[A plan that suits your needs]</Text>
+          <View style={styles.iconRows}>
+            {model.event ? <IconRow icon="walk" text={`[Built for ${model.event}]`} /> : null}
+            {model.levelPhrase ? <IconRow icon="school" text={`[For ${model.levelPhrase} runners]`} /> : null}
+            {model.firstTopic ? <IconRow icon="bulb" text={`[Starts with ${model.firstTopic}, your pick]`} /> : null}
+            {model.hasMeet ? <IconRow icon="flag" gold text={`[Around ${meetPhrase}]`} /> : null}
+          </View>
+        </Card>
+      </Reveal>
+    </>
+  );
+}
+
+/** Same layout as the loaded screen, in grey. */
+function PlanSkeleton() {
+  return (
+    <>
+      <View style={styles.hero}>
+        <Skeleton style={styles.skEyebrow} />
+        <Skeleton style={styles.skHeadline} />
+        <Skeleton style={[styles.skHeadline, styles.skHeadlineShort]} />
+      </View>
+      <Card>
+        <Skeleton style={styles.skTitle} />
+        <Skeleton style={styles.skChart} />
+        <View style={styles.checks}>
+          <Skeleton style={styles.skLine} />
+          <Skeleton style={styles.skLine} />
+        </View>
+      </Card>
+      <Card>
+        <Skeleton style={styles.skTitle} />
+        <Skeleton style={styles.skBig} />
+        <Skeleton style={styles.skLine} />
+      </Card>
+      <Card>
+        <Skeleton style={styles.skTitle} />
+        <Skeleton style={styles.skBig} />
+        <Skeleton style={styles.skLine} />
+      </Card>
+    </>
+  );
+}
+
+function PlanError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <>
+      <View style={styles.hero}>
+        <View style={styles.eyebrowRow}>
+          <Ionicons name="sparkles" size={15} color={colors.textSecondary} />
+          <Text style={styles.eyebrow}>[Your road is ready]</Text>
+        </View>
+      </View>
+      <Card style={styles.errorCard}>
+        <Ionicons name="cloud-offline-outline" size={30} color={colors.textSecondary} />
+        <ErrorNote message={message} />
+        <TextLinkButton label="Try again" onPress={onRetry} />
+      </Card>
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
-  ringWrap: { alignItems: 'center', marginTop: spacing.sm },
-  ringPlaceholder: { width: 120, height: 120, alignItems: 'center', justifyContent: 'center' },
-  ringLabel: {
-    marginTop: spacing.sm,
-    fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-    color: colors.textSecondary,
-  },
-  profile: { marginTop: spacing.lg, paddingTop: 14 },
-  cardTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-    color: colors.textMuted,
-    paddingHorizontal: 16,
-    paddingBottom: 6,
-  },
-  profileRow: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 16,
-  },
-  profileRowBorder: { borderBottomWidth: 1, borderBottomColor: colors.border },
-  profileKey: { fontSize: 14, lineHeight: 20, fontWeight: '500', color: colors.textSecondary },
-  profileValue: {
-    flex: 1,
-    fontSize: 15,
-    lineHeight: 20,
-    fontWeight: '600',
-    color: colors.textPrimary,
-    textAlign: 'right',
-  },
-  meetCard: { marginTop: spacing.md, paddingVertical: 14 },
-  meetName: {
-    paddingHorizontal: 16,
-    fontSize: 17,
-    fontWeight: '700',
-    color: MEET_GOLD,
-  },
-  meetMeta: {
-    paddingHorizontal: 16,
-    marginTop: 2,
-    fontSize: 14,
-    fontWeight: '500',
-    color: colors.textSecondary,
-  },
-  lessons: {
-    marginTop: spacing.md,
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.accentLight,
+  root: { flex: 1 },
+  flex: { flex: 1 },
+  scroll: { paddingHorizontal: 20, paddingTop: spacing.sm, paddingBottom: 168, gap: 14 },
+  hero: { alignItems: 'center', paddingTop: spacing.md, paddingBottom: spacing.sm, gap: 10 },
+  eyebrowRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  eyebrow: { fontSize: 15, fontWeight: '600', color: colors.textSecondary },
+  headline: {
+    fontSize: 34,
+    lineHeight: 40,
+    fontWeight: '800',
+    letterSpacing: -0.6,
+    color: colors.white,
     textAlign: 'center',
   },
-  pathCard: { marginTop: spacing.md, height: 260, overflow: 'hidden' },
-  pathPad: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
-  pathEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.md },
+  headlineAccent: { color: colors.accentLight },
+  chartTitle: { fontSize: 19, fontWeight: '800', color: colors.white, letterSpacing: -0.2 },
+  chartWrap: { marginTop: 6 },
+  checks: { marginTop: 14, gap: 4 },
+  iconRows: { marginTop: 10 },
+  footer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingTop: 44,
+    paddingBottom: spacing.xl,
+    paddingHorizontal: 20,
+  },
+  errorCard: { alignItems: 'center', paddingVertical: 28, gap: 6 },
+  skEyebrow: { width: 150, height: 16 },
+  skHeadline: { width: '88%', height: 34, borderRadius: 10 },
+  skHeadlineShort: { width: '60%' },
+  skTitle: { width: 150, height: 20, marginBottom: 14 },
+  skChart: { height: 150, borderRadius: 14 },
+  skBig: { width: 120, height: 40, marginBottom: 10 },
+  skLine: { width: '70%', height: 14 },
 });
+
