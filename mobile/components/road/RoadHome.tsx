@@ -24,7 +24,6 @@ import type { ActiveRoad } from '@/lib/road/types';
 import { Skeleton } from '@/components/Skeleton';
 import { DoneCard } from './DoneCard';
 import { RoadHeader } from './RoadHeader';
-import { RoadPath } from './RoadPath';
 import { RoadPushPrompt } from './RoadPushPrompt';
 import { RoadScene } from './RoadScene';
 import { TodayCard } from './TodayCard';
@@ -124,8 +123,6 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   );
 
   const todayDone = road.today.status === 'today_done';
-  const handleTodayRow = useCallback(() => openLesson(todayDone), [openLesson, todayDone]);
-
   const confirmReset = useCallback(() => {
     Alert.alert('Reset my road?', '[Deletes your road so setup can run again.]', [
       { text: 'Cancel', style: 'cancel' },
@@ -219,14 +216,6 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
         </RoadScene>
 
         <View style={styles.listSection}>
-          <Text style={styles.sectionTitle}>
-            {road.next_meet ? `[Every day to ${road.next_meet.name ?? 'your meet'}]` : '[Your next 7 days]'}
-          </Text>
-          <RoadPath
-            days={road.days}
-            compact
-            onStartToday={road.today.lesson?.id ? handleTodayRow : undefined}
-          />
           {isTester ? (
             <TouchableOpacity style={styles.resetBtn} onPress={confirmReset} accessibilityRole="button">
               <Text style={styles.resetText}>Reset my road (tester)</Text>
@@ -300,13 +289,6 @@ const styles = StyleSheet.create({
   listSection: {
     paddingHorizontal: 20,
     paddingTop: 26,
-  },
-  sectionTitle: {
-    marginBottom: 8,
-    fontSize: 15,
-    lineHeight: 20,
-    fontWeight: '700',
-    color: colors.textPrimary,
   },
   resetBtn: {
     alignSelf: 'center',
