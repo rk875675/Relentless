@@ -13,6 +13,17 @@ import {
   slotForHour,
   type ReminderSlot,
 } from "./copy.ts";
+import {
+  addRoadCompletion,
+  localDateWindow,
+  parseRoadFlag,
+  reminderFactsFor,
+  ROAD_PROGRAM_ID,
+  roadCandidateIds,
+  roadDoneToday,
+  type RoadCompletions,
+  roadUserIds,
+} from "./road.ts";
 
 const RunBodySchema = z.object({
   dryRun: z.boolean().optional().default(false),
@@ -172,6 +183,69 @@ async function loadContext(
     }
   }
   return map;
+}
+
+/**
+ * Zoe Road users among these candidates, and the days they finished a road
+ * lesson. One flag read, then bulk queries. If a read fails, log and treat
+ * everyone as non-road so the existing reminders still go out.
+ */
+async function loadRoadState(
+  supabase: ReturnType<typeof createServiceClient>,
+  userIds: string[],
+  requestId: string,
+): Promise<{ users: Set<string>; done: RoadCompletions }> {
+  const none = { users: new Set<string>(), done: new Map() as RoadCompletions };
+  try {
+    const { data: flagRow, error: flagError } = await supabase
+      .from("feature_flags")
+      .select("enabled, metadata")
+      .eq("key", "zoe_road")
+      .maybeSingle();
+    if (flagError) throw new Error(`feature_flags: ${flagError.message}`);
+    const flag = parseRoadFlag(flagRow);
+
+    const active: string[] = [];
+    for (const ids of chunk(roadCandidateIds(flag, userIds), IN_CHUNK_SIZE)) {
+      const { data, error } = await supabase
+        .from("road_profiles")
+        .select("user_id")
+        .in("user_id", ids)
+        .eq("status", "active");
+      if (error) throw new Error(`road_profiles: ${error.message}`);
+      for (const row of data ?? []) active.push(row.user_id as string);
+    }
+    const users = roadUserIds(flag, active);
+    const done: RoadCompletions = new Map();
+    if (users.size === 0) return { users, done };
+
+    const { from, to } = localDateWindow(new Date());
+    for (const ids of chunk([...users], IN_CHUNK_SIZE)) {
+      for (let offset = 0; ; offset += SCAN_PAGE_SIZE) {
+        const { data, error } = await supabase
+          .from("user_lesson_completions")
+          .select("id, user_id, completion_local_date, lessons!inner(program_id)")
+          .in("user_id", ids)
+          .eq("lessons.program_id", ROAD_PROGRAM_ID)
+          .gte("completion_local_date", from)
+          .lte("completion_local_date", to)
+          .order("id", { ascending: true })
+          .range(offset, offset + SCAN_PAGE_SIZE - 1);
+        if (error) throw new Error(`user_lesson_completions: ${error.message}`);
+        for (const row of data ?? []) {
+          addRoadCompletion(done, row.user_id as string, row.completion_local_date as string | null);
+        }
+        if (!data || data.length < SCAN_PAGE_SIZE) break;
+      }
+    }
+    return { users, done };
+  } catch (e) {
+    console.error("[push-reminders] road state query failed; treating all as non-road", {
+      requestId,
+      message: e instanceof Error ? e.message : String(e),
+    });
+    return none;
+  }
 }
 
 type ExpoPushResult =
@@ -373,6 +447,8 @@ Deno.serve(async (req) => {
     return errorResponse(500, "INTERNAL_ERROR", "Failed to load reminder context", requestId);
   }
 
+  const road = await loadRoadState(supabase, [...new Set(candidates.map((c) => c.user_id))], requestId);
+
   // Trial signups first, and within trial the people who have not started yet.
   candidates.sort((a, b) => {
     const aTrial = a.entitlement_status === "trial" ? 0 : 1;
@@ -428,14 +504,17 @@ Deno.serve(async (req) => {
       continue;
     }
 
-    const facts = context.get(candidate.user_id);
-    if (!facts) {
+    const rawFacts = context.get(candidate.user_id);
+    if (!rawFacts) {
       result.skipped_context += 1;
       continue;
     }
+    const isRoad = road.users.has(candidate.user_id);
+    const facts = reminderFactsFor(rawFacts, isRoad);
 
     const { localDate, localHour } = getUserLocalDateTime(candidate.timezone);
-    const completedToday = facts.wodCompletedOn === localDate;
+    const completedToday = facts.wodCompletedOn === localDate ||
+      (isRoad && roadDoneToday(road.done, candidate.user_id, localDate));
     const mainHour = resolveMainHour(
       facts.reminderHour,
       facts.lastCompletedAt ? new Date(facts.lastCompletedAt) : null,
