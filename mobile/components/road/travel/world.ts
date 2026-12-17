@@ -1,0 +1,436 @@
+// The moving parts of the travel scene, drawn with Skia into one SkPicture per frame (scene units, 393 x 574):
+// centre dashes / cross marks, the purple "travelled" strip, roadside props, water glints, the finish band and,
+// on the marathon, the cut-off of the road at the finish line. The static art is recorded once into pictures.
+// Skia is injected (never imported here) so this file also runs against a mock canvas in tests.
+import type { SkCanvas, SkPaint, SkPath, SkPicture } from '@shopify/react-native-skia';
+import type { SkiaModule } from './skiaModule';
+import { CAP_HEIGHT, GLYPHS } from './glyphs';
+import type { Geometry } from './geometry';
+import type { TravelModel, TravelProp, TravelText } from './types';
+
+export interface Timeline {
+  /** index of today in the road's days */
+  today: number;
+  /** index of the meet day, or null without a meet */
+  meet: number | null;
+}
+
+/** Static pictures recorded once per model (SVG parsed and replayed from display lists afterwards). */
+export interface Assets {
+  bg: SkPicture;
+  road: SkPicture | null;
+  sprites: SkPicture[];
+  fog: SkPicture;
+}
+
+export interface FinishState {
+  /** centre-line row of the meet stop */
+  yM: number;
+}
+
+export interface World {
+  draw: (f: number, tl: Timeline) => SkPicture;
+  /** Where the finish band stands this frame (null when the meet is not near / there is none). */
+  finish: (f: number, tl: Timeline) => FinishState | null;
+}
+
+const W = 393;
+const H = 574;
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+const jit = (n: number, a: number) => {
+  const x = Math.sin(n * 12.9898 + a * 78.233) * 43758.5453;
+  return x - Math.floor(x);
+};
+
+/** Wider glyph cells (the stroke font is drawn narrow); x coordinates of the path are scaled, advance widths too. */
+const GLYPH_SX = 1.3;
+function widen(d: string, sx: number): string {
+  return d.replace(/([MLC])([^MLCZ]*)/g, (_m, cmd: string, args: string) => {
+    let i = 0;
+    const out = args.replace(/-?\d*\.?\d+/g, (num) => {
+      const v = Number(num) * (i++ % 2 === 0 ? sx : 1);
+      return String(Math.round(v * 1000) / 1000);
+    });
+    return cmd + out;
+  });
+}
+
+function record(S: SkiaModule, w: number, h: number, fn: (c: SkCanvas) => void, x = 0, y = 0): SkPicture {
+  const rec = S.Skia.PictureRecorder();
+  const c = rec.beginRecording(S.Skia.XYWHRect(x, y, w, h));
+  fn(c);
+  return rec.finishRecordingAsPicture();
+}
+
+function svgPicture(S: SkiaModule, svg: string, w: number, h: number, ox = 0, oy = 0): SkPicture {
+  const dom = S.Skia.SVG.MakeFromString(svg);
+  if (!dom) throw new Error('travel: SVG did not parse');
+  return record(S, w, h, (c) => {
+    c.translate(ox, oy);
+    c.drawSvg(dom, w, h);
+  }, ox, oy);
+}
+
+export function createAssets(S: SkiaModule, model: TravelModel): Assets {
+  const bg = svgPicture(S, model.bgSvg, model.width, model.height);
+  const road = model.roadSvg ? svgPicture(S, model.roadSvg, model.width, model.height) : null;
+  const sprites = model.sprites.map((s) => svgPicture(S, s.svg, s.w, s.h, s.x, s.y));
+  const fog = svgPicture(
+    S,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} 24" width="${W}" height="24"><defs><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A1A1B"/><stop offset="1" stop-color="#1A1A1B" stop-opacity="0"/></linearGradient></defs><rect width="${W}" height="24" fill="url(#f)"/></svg>`,
+    W,
+    24,
+  );
+  return { bg, road, sprites, fog };
+}
+
+interface PropRt {
+  p: TravelProp;
+  /** day offset of the reference copy from today */
+  q0: number;
+}
+interface Item {
+  y: number;
+  x: number;
+  z: number;
+  fade: number;
+  p: TravelProp;
+  num: number;
+}
+
+export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World {
+  const { model, Y, Yinv, sc, pt } = geo;
+  const { Skia } = S;
+  const TW = model.meta.twin;
+  const ck = model.centerK;
+  const bounds = Skia.XYWHRect(0, 0, W, H);
+
+  const paints = new Map<string, SkPaint>();
+  const fillPaint = (color: string, alpha = 1): SkPaint => {
+    const key = `${color}|${alpha}`;
+    let p = paints.get(key);
+    if (!p) {
+      p = Skia.Paint();
+      p.setAntiAlias(true);
+      p.setColor(Skia.Color(color));
+      p.setAlphaf(alpha);
+      paints.set(key, p);
+    }
+    return p;
+  };
+  const strokePaint = Skia.Paint();
+  strokePaint.setAntiAlias(true);
+  strokePaint.setStyle(S.PaintStyle.Stroke);
+  strokePaint.setStrokeCap(S.StrokeCap.Round);
+  strokePaint.setStrokeJoin(S.StrokeJoin.Round);
+  const layerPaint = Skia.Paint();
+
+  const glyphPaths = new Map<string, SkPath>();
+  const glyphPath = (ch: string): SkPath | null => {
+    let gp = glyphPaths.get(ch);
+    if (gp) return gp;
+    const g = GLYPHS[ch];
+    if (!g || !g.d) return null;
+    const path = Skia.Path.MakeFromSVGString(widen(g.d, GLYPH_SX));
+    if (!path) return null;
+    gp = path;
+    glyphPaths.set(ch, gp);
+    return gp;
+  };
+
+  function drawText(c: SkCanvas, str: string, t: TravelText) {
+    const capH = t.size * CAP_HEIGHT;
+    const sw = capH * (t.weight >= 800 ? 0.2 : 0.16);
+    const u = Math.max(0.4, capH - sw);
+    const gap = sw * 1.1 + (t.spacing ?? 0);
+    let total = 0;
+    let count = 0;
+    for (const ch of str) {
+      const g = GLYPHS[ch];
+      if (!g) continue;
+      total += g.w * GLYPH_SX * u;
+      count++;
+    }
+    total += Math.max(0, count - 1) * gap;
+    strokePaint.setColor(Skia.Color(t.color));
+    strokePaint.setAlphaf(t.alpha ?? 1);
+    strokePaint.setStrokeWidth(sw / u);
+    c.save();
+    if (t.flat !== undefined && t.flat !== 1) {
+      c.translate(t.x, t.y);
+      c.scale(1, t.flat);
+      c.translate(-t.x, -t.y);
+    }
+    let cur = t.x - total / 2;
+    for (const ch of str) {
+      const g = GLYPHS[ch];
+      if (!g) continue;
+      const path = glyphPath(ch);
+      if (path) {
+        c.save();
+        c.translate(cur, t.y - u / 2);
+        c.scale(u, u);
+        c.drawPath(path, strokePaint);
+        c.restore();
+      }
+      cur += g.w * GLYPH_SX * u + gap;
+    }
+    c.restore();
+  }
+
+  const propRt: PropRt[] = model.props.map((p) => ({ p, q0: Yinv(p.row) }));
+  const glintQ0 = model.glints ? Yinv(model.glints.row) : 0;
+
+  const tmpA = [0, 0];
+  const tmpB = [0, 0];
+
+  function polyPath(pts: number[][]): SkPath {
+    const path = Skia.Path.Make();
+    pts.forEach((p, i) => (i === 0 ? path.moveTo(p[0], p[1]) : path.lineTo(p[0], p[1])));
+    path.close();
+    return path;
+  }
+
+  const finishRow = (f: number, tl: Timeline): number | null => {
+    if (tl.meet == null) return null;
+    const qm = tl.meet - f;
+    if (qm > 5.6) return null;
+    return Y(qm);
+  };
+
+  function draw(f: number, tl: Timeline): SkPicture {
+    const rec = Skia.PictureRecorder();
+    const c = rec.beginRecording(bounds);
+    const meet = tl.meet;
+    const today = tl.today;
+    const fin = model.finish;
+    const yM = finishRow(f, tl);
+
+    // ---- marathon: the road ends at the finish line (cover = the environment drawn again below the line)
+    let above: SkPath | null = null;
+    if (yM != null && model.endsAtFinish && fin.clipK != null) {
+      const yC = yM + fin.yBottom;
+      const A = pt(yC, ck - fin.clipK).slice();
+      const B = pt(yC, ck + fin.clipK).slice();
+      const m = (B[1] - A[1]) / (B[0] - A[0]);
+      const yl = A[1] + m * (-60 - A[0]);
+      const yr = A[1] + m * (460 - A[0]);
+      c.save();
+      c.clipPath(polyPath([[-60, yl], [460, yr], [460, 700], [-60, 700]]), S.ClipOp.Intersect, true);
+      c.drawPicture(assets.bg);
+      c.restore();
+      above = polyPath([[-60, -60], [460, -60], [460, yr], [-60, yl]]);
+    }
+
+    // ---- the purple strip already travelled (today away from the viewer)
+    if (model.progress) {
+      const pr = model.progress;
+      const qT = today - f;
+      if (qT > -5.6) {
+        const left: number[][] = [];
+        const right: number[][] = [];
+        const start = Math.min(qT, 5.4);
+        const steps = 12;
+        for (let i = 0; i <= steps; i++) {
+          const q = start + ((-5.6 - start) * i) / steps;
+          const y = Y(q);
+          left.push(pt(y, pr.k0).slice());
+          right.push(pt(y, pr.k1).slice());
+        }
+        c.drawPath(polyPath(left.concat(right.reverse())), fillPaint(pr.color, pr.alpha));
+      }
+    }
+
+    // ---- marks (dashes, ticks, breakline): grey ahead, purple behind today when the mark says so
+    if (above) {
+      c.save();
+      c.clipPath(above, S.ClipOp.Intersect, true);
+    }
+    for (const mk of model.marks) {
+      const P = mk.period;
+      const sh = mk.shift ?? 0;
+      const j0 = Math.floor((f - 5.2 - sh) / P);
+      const j1 = Math.ceil((f + 5.4 - sh) / P);
+      const ahead = Skia.Path.Make();
+      const behind = Skia.Path.Make();
+      let any = false;
+      let anyBehind = false;
+      for (let j = j0; j <= j1; j++) {
+        const ua = j * P + sh;
+        const qa = ua - f;
+        const ya = Y(qa);
+        const yb = Y(qa + mk.len);
+        if (ya < mk.minRow || yb > 600) continue;
+        if (meet != null && ua > meet + model.meta.endMarkPad) continue;
+        const isBehind = mk.behindColor != null && ua + mk.len / 2 < today;
+        const target = isBehind ? behind : ahead;
+        for (const [k0, k1] of mk.segs) {
+          for (let s = 0; s <= mk.steps; s++) {
+            const p = pt(Y(qa + (mk.len * s) / mk.steps), k0, tmpA);
+            if (s === 0) target.moveTo(p[0], p[1]);
+            else target.lineTo(p[0], p[1]);
+          }
+          for (let s = mk.steps; s >= 0; s--) {
+            const p = pt(Y(qa + (mk.len * s) / mk.steps), k1, tmpB);
+            target.lineTo(p[0], p[1]);
+          }
+          target.close();
+        }
+        if (isBehind) anyBehind = true;
+        else any = true;
+      }
+      if (any) c.drawPath(ahead, fillPaint(mk.color, mk.alpha ?? 1));
+      if (anyBehind) c.drawPath(behind, fillPaint(mk.behindColor as string, mk.alpha ?? 1));
+    }
+    if (above) c.restore();
+
+    // ---- water glints (marathon): one tiny bar per slot, re-randomised per copy
+    const g = model.glints;
+    if (g) {
+      const slots = Math.ceil((2 * TW) / g.period) + 1;
+      const u0 = today + glintQ0;
+      for (let i = 0; i < g.count; i++) {
+        const sh = i * g.shiftStep;
+        const nlo = Math.ceil((f - TW - u0 - sh) / g.period);
+        const nhi = Math.floor((f + TW - u0 - sh) / g.period);
+        for (let n = nlo; n <= nhi; n++) {
+          const j = ((n % slots) + slots) % slots;
+          const u = u0 + n * g.period + sh + (jit(j, 1) - 0.5) * g.period * 0.9;
+          const q = u - f;
+          if (!(q > -TW && q < TW)) continue;
+          const ys = Y(q);
+          const fade = clamp((ys - 46) / 26, 0, 1);
+          const k = g.k0 + jit(j, 2) * g.kSpan;
+          const p = pt(ys, k, tmpA);
+          if (p[0] < -70 || p[0] > 465 || fade <= 0) continue;
+          const s = sc(ys);
+          const w = (4 + jit(j, 3) * 10) * s * 1.6;
+          const h = Math.max(0.8, 1.1 * s);
+          c.drawRect(Skia.XYWHRect(p[0], p[1], w, h), fillPaint(g.color, g.alpha * fade));
+        }
+      }
+    }
+
+    // ---- props, far to near
+    const items: Item[] = [];
+    for (const o of propRt) {
+      const p = o.p;
+      const T = p.period;
+      const sh = p.shift ?? 0;
+      const u0 = today + o.q0;
+      const nlo = Math.ceil((f - TW - u0 - sh) / T);
+      const nhi = Math.floor((f + TW - u0 - sh) / T);
+      for (let n = nlo; n <= nhi; n++) {
+        const u = u0 + n * T + sh;
+        const q = u - f;
+        if (!(q > -TW && q < TW)) continue;
+        if (p.endsAtMeet && meet != null && u > meet + model.meta.endPropPad) continue;
+        let num = 0;
+        if (p.numbered != null) {
+          if (meet == null) continue;
+          const nLast = Math.floor((meet - u0 - sh) / T);
+          num = p.numbered - (nLast - n);
+          if (num < 1) continue;
+        }
+        const ys = Y(q);
+        const fade = clamp((ys - 46) / 26, 0, 1);
+        if (fade <= 0) continue;
+        const pp = pt(ys, p.k, tmpA);
+        if (pp[0] < -70 || pp[0] > 465) continue;
+        if (p.box && (pp[0] < p.box[0] || pp[0] > p.box[2] || pp[1] < p.box[1] || pp[1] > p.box[3])) continue;
+        items.push({ y: pp[1], x: pp[0], z: sc(ys) / p.ref, fade, p, num });
+      }
+    }
+    items.sort((a, b) => a.y - b.y);
+    for (const it of items) drawItem(c, it);
+
+    // ---- finish band (own layer: only with a meet) and the sprites that belong to it
+    if (yM != null) drawFinish(c, yM);
+
+    c.drawPicture(assets.fog);
+    return rec.finishRecordingAsPicture();
+  }
+
+  function drawItem(c: SkCanvas, it: Item) {
+    const layer = it.fade < 1;
+    if (layer) {
+      layerPaint.setAlphaf(it.fade);
+      c.saveLayer(layerPaint);
+    } else c.save();
+    c.translate(it.x, it.y);
+    c.scale(it.z, it.z);
+    if (it.p.sprite != null) c.drawPicture(assets.sprites[it.p.sprite]);
+    if (it.p.texts) for (const t of it.p.texts) drawText(c, t.s === '#' ? String(it.num) : t.s, t);
+    c.restore();
+  }
+
+  function drawFinish(c: SkCanvas, yM: number) {
+    const fin = model.finish;
+    const place = (list: typeof fin.under) => {
+      for (const fs of list ?? []) {
+        const y = yM + fs.yOff;
+        const p = pt(y, fs.k, tmpA);
+        const z = sc(y) / fs.ref;
+        c.save();
+        c.translate(p[0], p[1]);
+        c.scale(z, z);
+        c.drawPicture(assets.sprites[fs.sprite]);
+        c.restore();
+      }
+    };
+    place(fin.under);
+
+    const yC = yM + fin.yBottom;
+    const quad = (k0: number, k1: number, s0: number, s1: number): SkPath => {
+      // s0/s1 = distance from the near edge, in rows (tangent mode: along the road tangent)
+      if (fin.tangent) {
+        const c0 = pt(yC + 1, ck);
+        const x0 = c0[0];
+        const y0 = c0[1];
+        const c1 = pt(yC - 1, ck);
+        let tx = c1[0] - x0;
+        let ty = c1[1] - y0;
+        const tl = Math.hypot(tx, ty) || 1;
+        tx /= tl;
+        ty /= tl;
+        const a = pt(yC, k0).slice();
+        const b = pt(yC, k1).slice();
+        return polyPath([
+          [a[0] + tx * s0, a[1] + ty * s0],
+          [b[0] + tx * s0, b[1] + ty * s0],
+          [b[0] + tx * s1, b[1] + ty * s1],
+          [a[0] + tx * s1, a[1] + ty * s1],
+        ]);
+      }
+      const a0 = pt(yC - s0, k0).slice();
+      const b0 = pt(yC - s0, k1).slice();
+      const b1 = pt(yC - s1, k1).slice();
+      const a1 = pt(yC - s1, k0).slice();
+      return polyPath([a0, b0, b1, a1]);
+    };
+    const d = fin.depth;
+    c.drawPath(quad(fin.k0, fin.k1, 0, d), fillPaint(fin.gold));
+    const cs = d * fin.creamFrom;
+    const ce = d * fin.creamTo;
+    c.drawPath(quad(fin.k0, fin.k1, cs, ce), fillPaint(fin.cream, 0.92));
+    if (fin.notches) {
+      const nt = fin.notches;
+      const path = Skia.Path.Make();
+      for (const k of nt.ks) {
+        const a0 = pt(yC - cs, k - nt.half).slice();
+        const b0 = pt(yC - cs, k + nt.half).slice();
+        const b1 = pt(yC - ce, k + nt.half).slice();
+        const a1 = pt(yC - ce, k - nt.half).slice();
+        path.moveTo(a0[0], a0[1]);
+        path.lineTo(b0[0], b0[1]);
+        path.lineTo(b1[0], b1[1]);
+        path.lineTo(a1[0], a1[1]);
+        path.close();
+      }
+      c.drawPath(path, fillPaint(nt.color));
+    }
+    place(fin.over);
+  }
+
+  return { draw, finish: (f, tl) => { const y = finishRow(f, tl); return y == null ? null : { yM: y }; } };
+}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   RefreshControl,
@@ -25,9 +25,11 @@ import { Skeleton } from '@/components/Skeleton';
 import { DoneCard } from './DoneCard';
 import { RoadHeader } from './RoadHeader';
 import { RoadPushPrompt } from './RoadPushPrompt';
-import { RoadScene } from './RoadScene';
+import { FocusDayCard } from './FocusDayCard';
 import { TodayCard } from './TodayCard';
 import { WeekStrip } from './WeekStrip';
+import { roadIndices, TravelRoad, type TravelRoadHandle } from './travel/TravelRoad';
+import { weekFor } from './travel/week';
 
 const TAB_ROW_HEIGHT = 56;
 const SCROLL_TOP_PAD = 12;
@@ -123,6 +125,23 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   );
 
   const todayDone = road.today.status === 'today_done';
+
+  // The travelling Road reports the focused whole day (index into road.days); the card and the week strip follow it.
+  const todayIdx = useMemo(() => roadIndices(road).today, [road]);
+  const [focus, setFocus] = useState(todayIdx);
+  const travelRef = useRef<TravelRoadHandle>(null);
+  const focusIdx = Math.max(0, Math.min(focus, road.days.length - 1));
+  const focusDay = road.days[focusIdx] ?? road.today;
+  const focusIsToday = focusIdx === todayIdx;
+  const stripWeek = useMemo(() => weekFor(road, focusDay.date), [road, focusDay.date]);
+  const selectDate = useCallback(
+    (date: string) => {
+      const i = road.days.findIndex((d) => d.date === date);
+      if (i >= 0) travelRef.current?.scrollToDay(i);
+    },
+    [road.days],
+  );
+
   const confirmReset = useCallback(() => {
     Alert.alert('Reset my road?', '[Deletes your road so setup can run again.]', [
       { text: 'Cancel', style: 'cancel' },
@@ -156,7 +175,7 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
       <View style={styles.top}>
         <RoadHeader road={road} />
         <View style={styles.week}>
-          <WeekStrip week={road.week} />
+          <WeekStrip week={stripWeek} focusDate={focusDay.date} onSelectDate={selectDate} />
         </View>
       </View>
 
@@ -207,13 +226,20 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
           </View>
         ) : null}
 
-        <RoadScene road={road} onAddMeet={() => router.push('/road-meets' as any)}>
-          {todayDone ? (
+        <TravelRoad
+          ref={travelRef}
+          road={road}
+          onAddMeet={() => router.push('/road-meets' as any)}
+          onFocusDay={setFocus}
+        >
+          {!focusIsToday ? (
+            <FocusDayCard day={focusDay} when={focusIdx > todayIdx ? 'future' : 'past'} meet={road.next_meet} />
+          ) : todayDone ? (
             <DoneCard day={road.today} quote={road.quote} onPractice={() => openLesson(true)} />
           ) : (
             <TodayCard day={road.today} onStart={() => openLesson(false)} />
           )}
-        </RoadScene>
+        </TravelRoad>
 
         <View style={styles.listSection}>
           {isTester ? (

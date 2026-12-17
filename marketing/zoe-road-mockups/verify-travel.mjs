@@ -1,0 +1,152 @@
+// Headless check of the app's travel engine (mobile/components/road/travel/{geometry,world,stops}.ts) without a device:
+// transpiles the TS with sucrase, runs it against a mock Skia that writes SVG, composes full frames (static art + the
+// moving parts + simple pin markers) and renders them with headless Chrome into png-travel/frame-{course}-{day}.png.
+// Usage: node verify-travel.mjs [course] [--days 0,3,12,25] [--meet 27] [--no-meet]
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const MOBILE = path.resolve(DIR, '../../mobile');
+const TRAVEL = path.join(MOBILE, 'components/road/travel');
+const req = createRequire(path.join(MOBILE, 'package.json'));
+const sucrase = req('sucrase');
+const args = process.argv.slice(2);
+const opt = k => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
+const courses = args.filter(a => ['marathon', 'track', 'xc'].includes(a));
+const DAYS = (opt('--days') ?? '0,3,12,25').split(',').map(Number);
+const NO_MEET = args.includes('--no-meet');
+
+/* ---- transpile the pure-JS engine files + models into a temp dir */
+const tmp = path.join(os.tmpdir(), 'zoe-travel-engine');
+fs.rmSync(tmp, { recursive: true, force: true });
+fs.mkdirSync(path.join(tmp, 'models'), { recursive: true });
+for (const f of ['geometry', 'glyphs', 'world', 'stops', 'types', 'models/marathon', 'models/track', 'models/xc']) {
+  const src = fs.readFileSync(path.join(TRAVEL, f + '.ts'), 'utf8');
+  const out = sucrase.transform(src, { transforms: ['typescript', 'imports'] }).code;
+  fs.writeFileSync(path.join(tmp, f + '.js'), out);
+}
+fs.writeFileSync(path.join(tmp, 'package.json'), '{"type":"commonjs"}');
+const R = createRequire(path.join(tmp, 'x.js'));
+const { createGeometry } = R('./geometry');
+const { createAssets, createWorld } = R('./world');
+const { StopsLayout, hitStop } = R('./stops');
+
+/* ---- mock Skia: records SVG fragments */
+let clipId = 0;
+const esc = s => String(s);
+class Path {
+  constructor(d = '') { this.d = d; }
+  moveTo(x, y) { this.d += `M${x.toFixed(2)} ${y.toFixed(2)}`; return this; }
+  lineTo(x, y) { this.d += `L${x.toFixed(2)} ${y.toFixed(2)}`; return this; }
+  close() { this.d += 'Z'; return this; }
+}
+class Paint {
+  constructor() { this.color = '#000'; this.alpha = 1; this.style = 0; this.sw = 1; }
+  setAntiAlias() {} setColor(c) { this.color = c; } setAlphaf(a) { this.alpha = a; } setStyle(s) { this.style = s; }
+  setStrokeCap() {} setStrokeJoin() {} setStrokeWidth(w) { this.sw = w; }
+  attrs() { return this.style === 1 ? `fill="none" stroke="${this.color}" stroke-opacity="${this.alpha}" stroke-width="${this.sw.toFixed(3)}" stroke-linecap="round" stroke-linejoin="round"` : `fill="${this.color}" fill-opacity="${this.alpha}"`; }
+}
+class Canvas {
+  constructor() { this.frag = ''; this.stack = []; this.open = 0; }
+  _g(attrs) { this.frag += `<g ${attrs}>`; if (this.stack.length) this.stack[this.stack.length - 1]++; else this.open++; }
+  save() { this.stack.push(0); return this.stack.length; }
+  restore() { const n = this.stack.pop(); this.frag += '</g>'.repeat(n); }
+  saveLayer(paint) { this.stack.push(0); this._g(`opacity="${paint.alpha}"`); }
+  translate(x, y) { this._g(`transform="translate(${x} ${y})"`); }
+  scale(x, y) { this._g(`transform="scale(${x} ${y})"`); }
+  clipPath(p) { const id = 'c' + ++clipId; this.frag += `<clipPath id="${id}"><path d="${p.d}"/></clipPath>`; this._g(`clip-path="url(#${id})"`); }
+  drawPath(p, paint) { this.frag += `<path d="${p.d}" ${paint.attrs()}/>`; }
+  drawRect(r, paint) { this.frag += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" ${paint.attrs()}/>`; }
+  drawSvg(dom) { this.frag += dom.svg.replace(/^<svg /, '<svg x="0" y="0" '); }   // sizes passed by the app always equal the svg's own width/height
+  drawPicture(pic) { this.frag += pic.frag; }
+  finish() { return { frag: this.frag + '</g>'.repeat(this.open) }; }
+}
+const Skia = {
+  PictureRecorder: () => { const c = new Canvas(); return { beginRecording: () => c, finishRecordingAsPicture: () => c.finish() }; },
+  Paint: () => new Paint(),
+  Path: { Make: () => new Path(), MakeFromSVGString: d => new Path(d) },
+  SVG: { MakeFromString: svg => ({ svg }) },
+  XYWHRect: (x, y, w, h) => ({ x, y, w, h }),
+  Color: c => c,
+};
+const S = { Skia, PaintStyle: { Fill: 0, Stroke: 1 }, StrokeCap: { Round: 1 }, StrokeJoin: { Round: 1 }, ClipOp: { Intersect: 1 } };
+
+/* ---- frames */
+const chrome = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
+const outDir = path.join(DIR, 'png-travel');
+fs.mkdirSync(outDir, { recursive: true });
+const TODAY = 2, MEET = NO_MEET ? null : Number(opt('--meet') ?? 27), COUNT = (MEET ?? 9) + 1;
+const nested = svg => svg.replace(/^<svg /, '<svg x="0" y="0" ');
+
+// sweep: every fractional focus position, with and without a meet, must draw without throwing or producing NaN
+if (args.includes('--sweep')) {
+  for (const course of ['marathon', 'track', 'xc']) {
+    const model = R(`./models/${course}`).default;
+    const geo = createGeometry(model);
+    const world = createWorld(S, geo, createAssets(S, model));
+    for (const meet of [27, null, 2]) {
+      const count = (meet ?? 9) + 1;
+      const specs = Array.from({ length: count }, (_, i) => ({ i, pref: i % 2 ? 'L' : 'R', w: 100, h: 40 }));
+      const layout = new StopsLayout(geo, specs, count, meet != null);
+      let bad = 0, n = 0, worst = 0;
+      for (let f = 0; f <= count - 1; f += 0.05) {
+        const t0 = performance.now();
+        const pic = world.draw(f, { today: 2, meet });
+        const fr = layout.update(f);
+        worst = Math.max(worst, performance.now() - t0);
+        n++;
+        if (/NaN|Infinity|undefined/.test(pic.frag) || fr.some(x => !Number.isFinite(x.x + x.y + x.s) || (x.label && !Number.isFinite(x.label.left + x.label.top)))) bad++;
+      }
+      console.log(`sweep ${course} meet=${meet}: ${n} frames, ${bad} bad, worst ${worst.toFixed(2)} ms`);
+    }
+  }
+  process.exit(0);
+}
+
+for (const course of (courses.length ? courses : ['marathon', 'track', 'xc'])) {
+  const model = R(`./models/${course}`).default;
+  const geo = createGeometry(model);
+  const assets = createAssets(S, model);
+  const world = createWorld(S, geo, assets);
+  const specs = Array.from({ length: COUNT }, (_, i) => ({ i, pref: i % 2 ? 'L' : 'R', w: 100, h: 40 }));
+  for (const d of DAYS) {
+    const f = Math.min(COUNT - 1, TODAY + d);
+    const layout = new StopsLayout(geo, specs, COUNT, MEET != null);
+    layout.settle(f);
+    const t0 = performance.now();
+    let pic;
+    for (let k = 0; k < 20; k++) pic = world.draw(f, { today: TODAY, meet: MEET });
+    const ms = ((performance.now() - t0) / 20).toFixed(2);
+    const frames = layout.update(f);
+    const pins = frames.map(fr => {
+      const cx = fr.x, cy = fr.y - 24 * fr.s * 1.3;
+      const col = fr.i === MEET ? '#ECCB5B' : fr.i < TODAY ? '#7059B8' : fr.i === TODAY ? '#7059B8' : '#6B6B73';
+      let s = `<g opacity="${fr.pe}"><ellipse cx="${fr.x}" cy="${fr.y}" rx="${14 * fr.s * 1.3}" ry="${7 * fr.s * 1.3}" fill="#111114"/><path d="M${cx} ${fr.y}L${cx - 20 * fr.s * 1.3} ${cy}A${20 * fr.s * 1.3} ${20 * fr.s * 1.3} 0 1 1 ${cx + 20 * fr.s * 1.3} ${cy}Z" fill="${col}" stroke="#222" stroke-width="1"/><text x="${cx}" y="${cy + 4}" font-size="${12 * fr.s * 1.3}" fill="#fff" text-anchor="middle" font-family="sans-serif">${fr.i - TODAY}</text></g>`;
+      if (fr.label && fr.label.opacity > 0.02) {
+        const l = fr.label, side = l.side;
+        s += `<g opacity="${l.opacity}"><rect x="${l.left + (side === 'L' ? 150 - 100 * l.scale : 0)}" y="${l.top}" width="${100 * l.scale}" height="${40 * l.scale}" fill="#ffffff22" stroke="#fff4"/></g>`;
+        if (l.tick) s += `<line x1="${side === 'R' ? l.left - 8 : l.left + 158}" y1="${l.top + 14 * l.scale}" x2="${side === 'R' ? l.left - 8 - l.tick * l.scale : l.left + 158 + l.tick * l.scale}" y2="${l.top + 14 * l.scale}" stroke="#9B82D4"/>`;
+      }
+      return s;
+    }).join('');
+    const ring = `<ellipse cx="${geo.cx(geo.Y(0))}" cy="${geo.Y(0)}" rx="30" ry="15" fill="#7059B833" stroke="#9B82D4" stroke-opacity=".7"/>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="393" height="574" viewBox="0 0 393 574"><rect width="393" height="574" fill="#1A1A1B"/>${nested(model.bgSvg)}${model.roadSvg ? nested(model.roadSvg) : ''}${pic.frag}${ring}${pins}<rect y="393" width="393" height="181" fill="#252526" fill-opacity=".92"/></svg>`;
+    const html = path.join(DIR, `.frame-${process.pid}.html`);
+    fs.writeFileSync(html, `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#1A1A1B}svg{display:block}</style>${svg}`);
+    const prof = path.join(tmp, `profile-${process.pid}`);
+    const out = path.join(outDir, `frame-${course}-${NO_MEET ? 'nomeet-' : ''}${d}.png`);
+    try {
+      execFileSync(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', `--user-data-dir=${prof}`,
+        '--force-device-scale-factor=2', '--window-size=393,574', '--virtual-time-budget=3000', `--screenshot=${out}`, pathToFileURL(html).href], { stdio: 'ignore', timeout: 60000 });
+    } finally { fs.rmSync(html, { force: true }); fs.rmSync(prof, { recursive: true, force: true }); }
+    console.log(`${course} day+${d}: ${ms} ms/frame (JS, mock canvas) -> ${out}`);
+  }
+  // tap hit-test smoke check
+  const layout = new StopsLayout(geo, specs, COUNT, MEET != null); layout.settle(TODAY);
+  const fr = layout.update(TODAY), tomorrow = fr.find(x => x.i === TODAY + 1);
+  console.log(`  ${course}: tap on tomorrow's pin -> day ${hitStop(fr, layout.specs, tomorrow.x, tomorrow.y - 20)}`);
+}

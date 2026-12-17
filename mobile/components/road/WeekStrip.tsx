@@ -1,4 +1,4 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '@/lib/theme';
 import { dayOfMonth } from '@/lib/road/format';
@@ -6,23 +6,41 @@ import type { WeekDay } from '@/lib/road/types';
 
 type Props = {
   week: WeekDay[];
+  /**
+   * The day the road is focused on (travelling Road). When set it gets the filled highlight and today, if it is
+   * elsewhere, keeps an outline. Without it the strip shows today as before.
+   */
+  focusDate?: string;
+  /** Tap a day to travel to it. */
+  onSelectDate?: (date: string) => void;
 };
 
 /** Mon-Sun of the current week. Done = small dot, today = filled purple, today done = check. */
-export function WeekStrip({ week }: Props) {
+export function WeekStrip({ week, focusDate, onSelectDate }: Props) {
   return (
     <View style={styles.row}>
       {week.map((day) => {
         const isTodayTodo = day.status === 'today_todo';
         const isTodayDone = day.status === 'today_done';
         const dim = day.status === 'missed' || day.status === 'before_start';
-        return (
+        const tracking = focusDate != null;
+        const focused = tracking && day.date === focusDate;
+        // filled purple: today (travelling off), or the focused day
+        const filled = tracking ? focused && !isTodayDone : isTodayTodo;
+        const doneBox = isTodayDone && (!tracking || focused);
+        const outline = tracking && !focused && (isTodayTodo || isTodayDone);
+        const content = (
           <View
-            key={day.date}
-            style={[styles.day, isTodayTodo && styles.dayToday, isTodayDone && styles.dayTodayDone, dim && styles.dim]}
+            style={[
+              styles.day,
+              filled && styles.dayToday,
+              doneBox && styles.dayTodayDone,
+              outline && (isTodayDone ? styles.dayOutlineDone : styles.dayOutline),
+              dim && !focused && styles.dim,
+            ]}
           >
-            <Text style={[styles.label, isTodayTodo && styles.onAccent]}>{day.weekday}</Text>
-            <Text style={[styles.num, isTodayDone && styles.numDone, isTodayTodo && styles.onAccent]}>
+            <Text style={[styles.label, filled && styles.onAccent]}>{day.weekday}</Text>
+            <Text style={[styles.num, isTodayDone && styles.numDone, filled && styles.onAccent]}>
               {dayOfMonth(day.date) ?? ''}
             </Text>
             <View style={styles.mark}>
@@ -30,6 +48,18 @@ export function WeekStrip({ week }: Props) {
               {isTodayDone ? <Ionicons name="checkmark" size={12} color={colors.textPrimary} /> : null}
             </View>
           </View>
+        );
+        if (!onSelectDate) return <View key={day.date} style={styles.cell}>{content}</View>;
+        return (
+          <Pressable
+            key={day.date}
+            style={styles.cell}
+            onPress={() => onSelectDate(day.date)}
+            accessibilityRole="button"
+            accessibilityLabel={`${day.weekday} ${dayOfMonth(day.date) ?? ''}`}
+          >
+            {content}
+          </Pressable>
         );
       })}
     </View>
@@ -41,6 +71,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 3,
     height: 62,
+  },
+  cell: {
+    flex: 1,
   },
   day: {
     flex: 1,
@@ -55,6 +88,12 @@ const styles = StyleSheet.create({
   },
   dayTodayDone: {
     backgroundColor: colors.surface,
+    borderColor: colors.textSecondary,
+  },
+  dayOutline: {
+    borderColor: 'rgba(155, 130, 212, 0.7)',
+  },
+  dayOutlineDone: {
     borderColor: colors.textSecondary,
   },
   dim: {

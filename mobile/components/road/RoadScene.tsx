@@ -19,17 +19,17 @@ import trackScene from './scenes/track';
 import xcScene from './scenes/xc';
 import type { RoadSceneAsset } from './scenes/types';
 
-const SCENES: Record<Course, RoadSceneAsset> = {
+export const SCENES: Record<Course, RoadSceneAsset> = {
   marathon: marathonScene,
   track: trackScene,
   xc: xcScene,
 };
 
 /** Scene y where the docked Today / Done card starts (the card overlaps the scene's bottom edge). */
-const CARD_TOP = 393;
-const CARD_SIDE_INSET = 18;
+export const CARD_TOP = 393;
+export const CARD_SIDE_INSET = 18;
 /** Mockup gold (pin outline, eyebrow text). */
-const GOLD = '#ECCB5B';
+export const GOLD = '#ECCB5B';
 const PIN_W = 40;
 const MAX_LABEL_W = 170;
 
@@ -38,7 +38,7 @@ type Anchor = { edge: number; top: number };
 type Anchors = { past: Anchor; today: Anchor; next1: Anchor; next2: Anchor; meet: Anchor };
 // `today` is only used by the preview scene (Road Home's today label is the docked card). It follows the same
 // pattern as the other anchors: edge = pin x -/+ the course's usual pin-to-label gap, top = pin tip y - 31.
-const ANCHORS: Record<Course, Anchors> = {
+export const ANCHORS: Record<Course, Anchors> = {
   marathon: {
     today: { edge: 99.7, top: 131 },
     past: { edge: 140.2, top: 58 },
@@ -71,10 +71,10 @@ const CHECK_PATH = 'M13.4 18.4 18 22.8 26.6 14';
 const LOCK_BODY = { x: 14.8, y: 17, width: 10.4, height: 7.8, rx: 1.8 };
 const LOCK_SHACKLE = 'M17.2 17v-2.2a2.8 2.8 0 0 1 5.6 0V17';
 
-type PinKind = 'today' | 'doneToday' | 'done' | 'hollow' | 'lock' | 'next' | 'meet' | 'addMeet' | 'todayFree';
+export type PinKind = 'today' | 'doneToday' | 'done' | 'hollow' | 'lock' | 'next' | 'meet' | 'addMeet' | 'todayFree';
 
 /** One map pin, tip at (x, y) in scene units, `w` wide (the symbol is 40 x 50, tip at 20,49). */
-function Pin({
+export function Pin({
   kind,
   x,
   y,
@@ -249,7 +249,7 @@ function upcomingEyebrow(day: RoadDay, todayYmd: string, isNext1: boolean, today
   return `${weekdayOrTomorrow(day, todayYmd)}${minutes}`;
 }
 
-function raceTag(course: Course, meet: Meet | null): string {
+export function raceTag(course: Course, meet: Meet | null): string {
   if (!meet) return '';
   const date = monthDayUpper(meet.date);
   if (meet.kind === 'time_trial') return `TIME TRIAL · ${date}`;
@@ -804,7 +804,7 @@ export function RoadScene({ road, onAddMeet, children }: Props) {
   );
 }
 
-function AddMeetLabel({
+export function AddMeetLabel({
   side,
   anchor,
   k,

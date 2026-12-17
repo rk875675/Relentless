@@ -1,0 +1,28 @@
+// A tiny stroke font (digits and the letters M, I, L, E) for the few words painted on the road: the mile sign, lane
+// numbers, the lap counter, the "2 MI" marker. Drawn as stroked paths so no font file or system font is needed.
+// Each glyph: advance width and an SVG path in a cell 1 tall (y 0 = cap line, y 1 = baseline), stroked with round caps.
+
+export interface Glyph {
+  w: number;
+  d: string;
+}
+
+export const CAP_HEIGHT = 0.72; // cap height as a fraction of the font size
+
+export const GLYPHS: Record<string, Glyph> = {
+  '0': { w: 0.56, d: 'M.28 0C.48 0 .56 .2 .56 .5C.56 .8 .48 1 .28 1C.08 1 0 .8 0 .5C0 .2 .08 0 .28 0Z' },
+  '1': { w: 0.3, d: 'M0 .2L.2 0L.2 1' },
+  '2': { w: 0.56, d: 'M0 .22C0 .08 .12 0 .28 0C.46 0 .56 .1 .56 .26C.56 .45 .3 .6 0 1L.56 1' },
+  '3': { w: 0.56, d: 'M0 .08C.1 .02 .2 0 .28 0C.45 0 .54 .1 .54 .26C.54 .42 .42 .5 .26 .5C.44 .5 .56 .6 .56 .76C.56 .92 .44 1 .28 1C.14 1 .06 .96 0 .9' },
+  '4': { w: 0.58, d: 'M.42 1L.42 0L0 .66L.58 .66' },
+  '5': { w: 0.56, d: 'M.52 0L.06 0L.02 .46C.1 .4 .2 .38 .3 .38C.48 .38 .56 .5 .56 .68C.56 .88 .44 1 .28 1C.14 1 .06 .95 0 .88' },
+  '6': { w: 0.56, d: 'M.5 .08C.42 .02 .35 0 .28 0C.1 0 0 .22 0 .55C0 .85 .1 1 .28 1C.46 1 .56 .86 .56 .68C.56 .5 .46 .4 .28 .4C.14 .4 .06 .46 0 .56' },
+  '7': { w: 0.56, d: 'M0 0L.56 0L.2 1' },
+  '8': { w: 0.56, d: 'M.28 .5C.12 .5 .04 .4 .04 .26C.04 .1 .14 0 .28 0C.42 0 .52 .1 .52 .26C.52 .4 .44 .5 .28 .5C.1 .5 0 .6 0 .76C0 .92 .12 1 .28 1C.44 1 .56 .92 .56 .76C.56 .6 .46 .5 .28 .5Z' },
+  '9': { w: 0.56, d: 'M.06 .92C.14 .98 .21 1 .28 1C.46 1 .56 .78 .56 .45C.56 .15 .46 0 .28 0C.1 0 0 .14 0 .32C0 .5 .1 .6 .28 .6C.42 .6 .5 .54 .56 .44' },
+  M: { w: 0.72, d: 'M0 1L0 0L.36 .62L.72 0L.72 1' },
+  I: { w: 0.02, d: 'M0 0L0 1' },
+  L: { w: 0.5, d: 'M0 0L0 1L.5 1' },
+  E: { w: 0.5, d: 'M.5 0L0 0L0 1L.5 1M0 .5L.42 .5' },
+  ' ': { w: 0.3, d: '' },
+};
