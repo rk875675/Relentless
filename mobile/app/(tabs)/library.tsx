@@ -28,6 +28,8 @@ import { LessonPackListSkeleton } from '@/components/Skeleton';
 import { FadeImage } from '@/components/FadeImage';
 import StreakSheet from '@/components/StreakSheet';
 import { streakFreezeIsAvailable } from '@/lib/streak-freeze';
+import Toolkit from '@/components/road/Toolkit';
+import { useRoadState } from '@/lib/road/state';
 
 type Progress = {
   mindfulness_score: number;
@@ -223,7 +225,7 @@ const MAC_CATEGORIES = [
   { id: 'commitment', label: 'Commitment', color: colors.ringCommitment },
 ] as const;
 
-export default function LibraryScreen() {
+function LegacyLibraryScreen() {
   const router = useRouter();
   const { session } = useAuth();
   const currentUserId = session?.user?.id ?? null;
@@ -701,3 +703,10 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
 });
+
+/** Library tab entry: the Toolkit for a server-confirmed road, otherwise today's Library untouched. */
+export default function LibraryScreen() {
+  const { response } = useRoadState();
+  if (response?.state === 'active') return <Toolkit />;
+  return <LegacyLibraryScreen />;
+}

@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '@/lib/theme';
 import { trackTabSwitched } from '@/lib/core-analytics';
+import { useRoadState } from '@/lib/road/state';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
@@ -54,6 +55,8 @@ const TAB_NAME_MAP: Record<string, 'home' | 'library' | 'profile'> = {
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const tabBarHeight = TAB_ROW_HEIGHT + insets.bottom;
+  // Only a server-confirmed road renames the tabs; everyone else keeps Library / Home.
+  const isRoad = useRoadState().response?.state === 'active';
 
   return (
     <Tabs
@@ -101,18 +104,30 @@ export default function TabLayout() {
       <Tabs.Screen
         name="library"
         options={{
-          title: 'Library',
+          title: isRoad ? 'Toolkit' : 'Library',
           tabBarIcon: ({ focused, color, size }) => (
-            <TabIcon outlineName="book-outline" filledName="book" focused={focused} color={color} size={size} />
+            <TabIcon
+              outlineName={isRoad ? 'construct-outline' : 'book-outline'}
+              filledName={isRoad ? 'construct' : 'book'}
+              focused={focused}
+              color={color}
+              size={size}
+            />
           ),
         }}
       />
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Home',
+          title: isRoad ? 'Road' : 'Home',
           tabBarIcon: ({ focused, color, size }) => (
-            <TabIcon outlineName="home-outline" filledName="home" focused={focused} color={color} size={size} />
+            <TabIcon
+              outlineName={isRoad ? 'trail-sign-outline' : 'home-outline'}
+              filledName={isRoad ? 'trail-sign' : 'home'}
+              focused={focused}
+              color={color}
+              size={size}
+            />
           ),
         }}
       />

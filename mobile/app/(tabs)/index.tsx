@@ -47,6 +47,9 @@ import { approxLessonMinutes } from '@/lib/approx-lesson-minutes';
 import ReferralPopup, { type ReferralPopupVariant } from '@/components/ReferralPopup';
 import GoalDatePrompt from '@/components/GoalDatePrompt';
 import StreakSheet from '@/components/StreakSheet';
+import RoadHome from '@/components/road/RoadHome';
+import { RoadSetupRedirect } from '@/components/road/RoadSetupRedirect';
+import { useRoadState } from '@/lib/road/state';
 import StreakFreezeSavedModal from '@/components/StreakFreezeSavedModal';
 import { streakFreezeIsAvailable } from '@/lib/streak-freeze';
 import { writeHomeWidget } from '@/lib/widget-snapshot';
@@ -457,7 +460,7 @@ function ringBasePct(score: number | undefined, delta: ScoreDelta | undefined | 
   return safePct(s);
 }
 
-export default function HomeScreen() {
+function LegacyHomeScreen() {
   const {
     competitionDate,
     session,
@@ -2852,3 +2855,17 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
 });
+
+/**
+ * Home tab entry. Only a server-confirmed road changes anything: no cached state, loading and
+ * errors all render today's Home untouched.
+ */
+export default function HomeScreen() {
+  const { response, hydrated } = useRoadState();
+  // Only the instant between sign-in and reading the persisted copy.
+  if (!hydrated) return <View style={styles.screen} />;
+  const state = response?.state;
+  if (state === 'active') return <RoadHome />;
+  if (state === 'needs_setup' || state === 'needs_event') return <RoadSetupRedirect />;
+  return <LegacyHomeScreen />;
+}
