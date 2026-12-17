@@ -95,7 +95,11 @@ export function makeRoad({ id, Hm = null, todayY = 318, travelled = 'near' }) {
   const symbol = `    <symbol id="${id}" viewBox="0 0 393 574">
       ${paths}
     </symbol>`;
-  return { scale, xAt, offset, band, symbol, paths, id, Y_END, Y_START, Hm, ys, roadPoints, srcY };
+  // road surface + edge lines only (no dashes): the travel prototype draws the dashes itself
+  const base = `<path fill="#0E1118" d="${roadOutline(true)}"/>
+        <path fill="#2C313C" d="${roadOutline(false)}"/>
+        <path fill="#5C667A" d="${band(-0.86, -0.80, Y_START, Y_END + 4)}${band(0.80, 0.86, Y_START, Y_END + 4)}"/>`;
+  return { scale, xAt, offset, band, symbol, paths, base, id, Y_END, Y_START, Hm, ys, roadPoints, srcY };
 }
 
 // Horizontal extent (scene px) the road surface (k) occupies for scene rows [t, b].
