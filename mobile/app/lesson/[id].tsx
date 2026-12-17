@@ -37,6 +37,9 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { supabase } from '@/lib/supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ProgressRing } from '@/components/ProgressRing';
+import { RScoreCelebration } from '@/components/road/RScoreCelebration';
+import { saveRoadAnswers } from '@/lib/road/api';
+import { refreshRoad } from '@/lib/road/state';
 import ConfettiBurst from '@/components/lesson/ConfettiBurst';
 import { setPendingGainDeltas } from '@/lib/pending-deltas';
 import {
@@ -661,9 +664,16 @@ function blockWeightSeconds(block: ContentBlock): number {
 // ---------------------------------------------------------------------------
 
 export default function LessonPlayerScreen() {
-  const { id, wod } = useLocalSearchParams<{ id: string; wod?: string }>();
+  const { id, wod, road } = useLocalSearchParams<{ id: string; wod?: string; road?: string; practice?: string }>();
   /** Opened from Home's Workout of the Day card (not a repeat, library, or pack preview). */
   const openedAsDailyWorkout = wod === '1';
+  /** Zoe Road mode (also used for road "practice" replays). Every road change is gated on this. */
+  const isRoad = road === '1';
+  const isRoadRef = useRef(isRoad);
+  isRoadRef.current = isRoad;
+  /** Road mode: what the athlete entered per content block, keyed by block index. */
+  const roadAnswersRef = useRef<Map<number, { type: string; answer: string }>>(new Map());
+  const roadAnswersSentRef = useRef(false);
   const router = useRouter();
   const insets = useSafeAreaInsets();
   useKeepAwake('lesson-player');
@@ -1112,6 +1122,10 @@ export default function LessonPlayerScreen() {
         }
         journalPromptRef.current = '';
         journalPartsRef.current = [];
+        if (isRoadRef.current) {
+          roadAnswersRef.current.clear();
+          roadAnswersSentRef.current = false;
+        }
         setJournalText('');
         setJournalExerciseContext('');
         loadedLessonIdRef.current = id;
@@ -1402,7 +1416,7 @@ export default function LessonPlayerScreen() {
           last_activity_date: completeData.streak.last_activity_date ?? null,
         };
       }
-      if (completeData?.pack_completed) {
+      if (completeData?.pack_completed && !isRoadRef.current) {
         packFinishedRef.current = true;
         setPackComplete({
           title: completeData.pack_title ?? null,
@@ -1432,6 +1446,30 @@ export default function LessonPlayerScreen() {
           : null,
       });
       incrementLessonsCompleted();
+      if (isRoadRef.current) {
+        // Fire-and-forget, like the journal POST: failure never blocks completion.
+        // Refresh the Road after the answers land so the done-card quote is current.
+        const roadAnswers = roadAnswersSentRef.current
+          ? []
+          : Array.from(roadAnswersRef.current.entries())
+              .filter(([blockIndex, entry]) => blockIndex >= 0 && blockIndex <= 99 && entry.answer.trim().length > 0)
+              .sort((a, b) => a[0] - b[0])
+              .map(([blockIndex, entry]) => ({
+                block_index: blockIndex,
+                block_type: entry.type.slice(0, 40),
+                answer: entry.answer.trim().slice(0, 4000),
+              }));
+        if (roadAnswers.length > 0) {
+          roadAnswersSentRef.current = true;
+          void saveRoadAnswers({ lesson_id: currentLesson.id, answers: roadAnswers })
+            .catch(() => {})
+            .finally(() => {
+              void refreshRoad();
+            });
+        } else {
+          void refreshRoad();
+        }
+      }
       completionSavedRef.current = true;
       setSubmitting(false);
       setContinueLocked(false);
@@ -1451,7 +1489,7 @@ export default function LessonPlayerScreen() {
   // Same leave as a normal lesson (back), except a first pack-finish must
   // land on Home so the suggestion card can show.
   const leaveLessonAfterCelebration = useCallback(() => {
-    if (packFinishedRef.current || packComplete) {
+    if (!isRoadRef.current && (packFinishedRef.current || packComplete)) {
       goHomeAfterPack();
       return;
     }
@@ -1515,7 +1553,8 @@ export default function LessonPlayerScreen() {
         return;
       }
     }
-    if (packFinishedRef.current || packComplete || isLastLessonOfPack(lessonRef.current)) {
+    // Road mode skips every pack-completion flow.
+    if (!isRoadRef.current && (packFinishedRef.current || packComplete || isLastLessonOfPack(lessonRef.current))) {
       setPhase('pack_congrats');
       return;
     }
@@ -1523,7 +1562,7 @@ export default function LessonPlayerScreen() {
   }, [packComplete, continueAfterCelebration]);
 
   const continueFromPackCongrats = useCallback(() => {
-    if (packFinishedRef.current || packComplete) {
+    if (!isRoadRef.current && (packFinishedRef.current || packComplete)) {
       setPackRatingVisible(true);
       setPhase('pack_complete');
       return;
@@ -2188,6 +2227,13 @@ export default function LessonPlayerScreen() {
     sessionActive.current = false;
     stopAllTimers();
     const text = journalTextRef.current.trim();
+    if (text && isRoadRef.current) {
+      const journalBlockIndex = blockIndexRef.current;
+      roadAnswersRef.current.set(journalBlockIndex, {
+        type: lessonRef.current?.content_blocks?.blocks?.[journalBlockIndex]?.type ?? 'journal_prompt',
+        answer: text,
+      });
+    }
     if (text) {
       trackReflectionSaved({ type: 'lesson_reflection', lesson_id: lessonRef.current?.id });
     }
@@ -2530,6 +2576,10 @@ export default function LessonPlayerScreen() {
     setJournalExerciseContext('');
     journalPromptRef.current = '';
     journalPartsRef.current = [];
+    if (isRoadRef.current) {
+      roadAnswersRef.current.clear();
+      roadAnswersSentRef.current = false;
+    }
     lastCueRef.current = '';
     highestCueIndexRef.current = -1;
     blockIndexRef.current = 0;
@@ -4310,6 +4360,13 @@ export default function LessonPlayerScreen() {
           const handleComplete = (collectedText: string) => {
             if (collectedText.trim()) {
               journalPartsRef.current.push(collectedText.trim());
+              if (isRoadRef.current) {
+                // Components already render their entries as readable plain text.
+                roadAnswersRef.current.set(blockIndexRef.current, {
+                  type: block.type,
+                  answer: collectedText.trim(),
+                });
+              }
             }
             try { ambientPlayer.pause(); } catch { /* noop */ }
 
@@ -4780,7 +4837,27 @@ export default function LessonPlayerScreen() {
                   },
                 ]}
               >
-                {MAC_ORDER.map((cat) => {
+                {isRoad ? (() => {
+                  // One R Score ring: mean of the same "before" and "after" scores the MAC rings use.
+                  const rOf = (s: { mindfulness: number; acceptance: number; commitment: number }) =>
+                    Math.round((s.mindfulness + s.acceptance + s.commitment) / 3);
+                  const beforeScores = {
+                    mindfulness: 0,
+                    acceptance: 0,
+                    commitment: 0,
+                  };
+                  for (const cat of MAC_ORDER) {
+                    const d = doneDeltas?.[cat];
+                    beforeScores[cat] = Math.max(0, d && d.amount > 0 ? doneScores[cat] - d.amount : doneScores[cat]);
+                  }
+                  return (
+                    <RScoreCelebration
+                      before={rOf(beforeScores)}
+                      after={rOf(doneScores)}
+                      delayMs={RING_GAIN_DELAY_MS}
+                    />
+                  );
+                })() : MAC_ORDER.map((cat) => {
                   const delta = doneDeltas?.[cat];
                   const after = doneScores[cat];
                   const base = delta && delta.amount > 0 ? after - delta.amount : after;

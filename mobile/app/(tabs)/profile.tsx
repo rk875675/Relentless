@@ -43,6 +43,8 @@ import {
   joinSports,
   parseSports,
 } from '@/lib/sport-presets';
+import { RScoreRing } from '@/components/road/RScoreRing';
+import { useRoadState } from '@/lib/road/state';
 import { SUPERWALL_ENABLED } from '@/lib/superwall-config';
 import { restoreFailureMessage, restorePurchasesViaStoreKit } from '@/lib/iap-restore';
 import { PromoCodeSheet } from '@/components/PromoCodeSheet';
@@ -77,7 +79,23 @@ type Streak = {
 
 type ProgressSummary = {
   total_completions: number;
+  mindfulness_score?: number;
+  acceptance_score?: number;
+  commitment_score?: number;
 };
+
+/** R Score = round((M + A + C) / 3); null when the scores are not all known. */
+function rScoreFromProgress(p: ProgressSummary | null | undefined): number | null {
+  if (
+    !p ||
+    typeof p.mindfulness_score !== 'number' ||
+    typeof p.acceptance_score !== 'number' ||
+    typeof p.commitment_score !== 'number'
+  ) {
+    return null;
+  }
+  return Math.round((p.mindfulness_score + p.acceptance_score + p.commitment_score) / 3);
+}
 
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return '—';
@@ -108,8 +126,11 @@ export default function ProfileScreen() {
     entitlementStatus,
   } = useAuth();
   const router = useRouter();
+  const { response: roadResponse } = useRoadState();
+  const roadActive = roadResponse?.state === 'active';
   const [streak, setStreak] = useState<Streak | null>(null);
   const [totalCompletions, setTotalCompletions] = useState<number | null>(null);
+  const [rScore, setRScore] = useState<number | null>(null);
   const [datePickerVisible, setDatePickerVisible] = useState(false);
   const [sportPickVisible, setSportPickVisible] = useState(false);
   const [sportPickSelected, setSportPickSelected] = useState<string[]>([]);
@@ -307,7 +328,10 @@ export default function ProfileScreen() {
     const cachedStreak = getCached<Streak>('/streak');
     const cachedProgress = getCached<ProgressSummary>('/progress');
     if (cachedStreak) setStreak(cachedStreak);
-    if (cachedProgress) setTotalCompletions(cachedProgress.total_completions ?? 0);
+    if (cachedProgress) {
+      setTotalCompletions(cachedProgress.total_completions ?? 0);
+      setRScore(rScoreFromProgress(cachedProgress));
+    }
 
     setProfileStatsLoading(true);
     const [sRes, pRes] = await Promise.all([
@@ -322,6 +346,7 @@ export default function ProfileScreen() {
     }
     if (pRes.data) {
       setTotalCompletions(pRes.data.total_completions ?? 0);
+      setRScore(rScoreFromProgress(pRes.data));
       setCached('/progress', pRes.data);
     }
 
@@ -590,6 +615,18 @@ export default function ProfileScreen() {
             iconColor={colors.success}
             iconBg="rgba(74, 222, 128, 0.10)"
           />
+          {roadActive && rScore != null && (
+            <>
+              <View style={styles.statDivider} />
+              <View style={styles.statCol}>
+                <View style={styles.statIconWrap}>
+                  <RScoreRing value={rScore} size="small" />
+                </View>
+                <Text style={styles.statValue}>{rScore}</Text>
+                <Text style={styles.statLabel}>R Score</Text>
+              </View>
+            </>
+          )}
         </View>
         {lastActiveText && (
           <View style={styles.lastActiveRow}>
@@ -700,6 +737,23 @@ export default function ProfileScreen() {
             label="Rate Relentless"
             chevron
             onPress={handleRateApp}
+          />
+        )}
+        {roadResponse?.can_switch === true && (
+          <ProfileRow
+            icon="walk-outline"
+            label="Switch to Zoe's road"
+            chevron
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              Alert.alert('[Switch to Zoe\'s road?]', '[You can\'t go back to the old app.]', [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Switch',
+                  onPress: () => router.push({ pathname: '/road-setup', params: { mode: 'switch' } } as any),
+                },
+              ]);
+            }}
           />
         )}
         <ProfileToggleRow
