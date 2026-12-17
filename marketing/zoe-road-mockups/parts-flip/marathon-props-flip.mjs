@@ -1,4 +1,4 @@
-// Copy of parts/marathon-props.mjs for the flip variants.
+﻿// Copy of parts/marathon-props.mjs for the flip variants.
 // ctx.B.offset may return mirrored points (variant B); the MILE sign and water station are drawn upright
 // from their (possibly mirrored) base point exactly as before.
 // opts.finishY / opts.finishDepth: where the finish line sits (variant A moves it under the meet pin).
@@ -18,8 +18,12 @@ export function props(ctx, opts = {}) {
   const edge = k => offset(yC, k);
   const add = (p, s) => [p[0] + tx * s, p[1] + ty * s];
   const span = (s0, s1, k0, k1) => poly([add(edge(k0), s0), add(edge(k1), s0), add(edge(k1), s1), add(edge(k0), s1)]);
-  o.push(`<path d="${span(0, depth, -K, K)}" fill="${C.gold}"/>`);
-  o.push(`<path d="${span(depth * 0.28, depth * 0.72, -K, K)}" fill="${C.cream}" fill-opacity="0.92"/>`);
+  // opts.part: 'finish' = only the finish band, 'rest' = everything else, default both.
+  if (opts.part !== 'rest') {
+    o.push(`<path d="${span(0, depth, -K, K)}" fill="${C.gold}"/>`);
+    o.push(`<path d="${span(depth * 0.28, depth * 0.72, -K, K)}" fill="${C.cream}" fill-opacity="0.92"/>`);
+  }
+  if (opts.part === 'finish') return o.join('\n        ');
 
   // MILE 26 sign on the left shoulder: two lines, the .2 to go.
   {
