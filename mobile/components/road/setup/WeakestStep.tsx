@@ -23,9 +23,9 @@ export function WeakestStep({ areas, selected, onToggle, onContinue }: Props) {
     >
       {areas
         .filter((area) => area.topics.length > 0)
-        .map((area) => (
+        .map((area, index) => (
           <View key={area.key}>
-            <Text style={styles.areaLabel}>{area.label}</Text>
+            <Text style={[styles.areaLabel, index === 0 && styles.areaLabelFirst]}>{area.label}</Text>
             <View style={stepStyles.group}>
               {area.topics.map((topic) => (
                 <OptionButton key={`${area.key}:${topic}`} label={topic} selected={selected.includes(topic)} onPress={() => onToggle(topic)} />
@@ -47,4 +47,5 @@ const styles = StyleSheet.create({
     marginTop: spacing.lg,
     marginBottom: spacing.sm,
   },
+  areaLabelFirst: { marginTop: 0 },
 });

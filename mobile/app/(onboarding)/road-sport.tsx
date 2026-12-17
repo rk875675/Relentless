@@ -13,7 +13,7 @@ type Choice = 'distance' | 'other';
 
 const OPTIONS: { value: Choice; label: string }[] = [
   { value: 'distance', label: 'Distance running' },
-  { value: 'other', label: 'Something else' },
+  { value: 'other', label: 'Other' },
 ];
 
 /** Branch screen after "You have untapped potential" (docs/PRD_zoe_road.md section 2). Only reached when the road branch is on. */
@@ -27,8 +27,8 @@ export default function RoadSportScreen() {
     Animated.timing(fade, { toValue: 1, duration: 380, useNativeDriver: true }).start();
   }, [fade]);
 
-  // The road flow's length depends on the server catalog, so this bar uses a typical count.
-  const progress = getRoadOnboardingProgress(-1, 14);
+  // The road flow's length depends on the server catalog, so this bar uses a typical count (11 screens with a meet).
+  const progress = getRoadOnboardingProgress(-1, 11);
 
   const handleContinue = () => {
     if (!selected) return;

@@ -60,12 +60,12 @@ export function MeetsStep({ meets, onChange, onContinue, onSkip }: Props) {
         </>
       }
     >
-      <View style={stepStyles.card}>
+      <View style={stepStyles.group}>
         {meets.map((meet, index) => {
           const days = diffDays(today, meet.date);
           const fallback = meet.kind === 'time_trial' ? '[Time trial]' : '[Meet]';
           return (
-            <View key={`${meet.date}:${index}`} style={[styles.row, index > 0 && styles.rowBorder]}>
+            <View key={`${meet.date}:${index}`} style={styles.row}>
               <TouchableOpacity
                 style={styles.rowMain}
                 activeOpacity={0.7}
@@ -95,7 +95,7 @@ export function MeetsStep({ meets, onChange, onContinue, onSkip }: Props) {
         })}
         {meets.length < MAX_MEETS ? (
           <TouchableOpacity
-            style={[styles.row, styles.addRow, meets.length > 0 && styles.rowBorder]}
+            style={[styles.row, styles.addRow]}
             activeOpacity={0.7}
             onPress={() => {
               Haptics.selectionAsync();
@@ -129,21 +129,24 @@ export function MeetsStep({ meets, onChange, onContinue, onSkip }: Props) {
 }
 
 const styles = StyleSheet.create({
+  // Same box as the intake option row (border 1, radius 12).
   row: {
-    minHeight: 64,
-    paddingLeft: 14,
+    minHeight: 56,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    paddingLeft: 16,
     paddingRight: 8,
-    paddingVertical: 12,
+    paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
   },
-  rowBorder: { borderTopWidth: 1, borderTopColor: colors.border },
   rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   name: { flex: 1, fontSize: 16, lineHeight: 20, fontWeight: '600', color: colors.textPrimary },
   meta: { alignItems: 'flex-end' },
   days: { fontSize: 14, fontWeight: '700', color: colors.accentLight },
   date: { fontSize: 13, fontWeight: '500', color: colors.textSecondary },
   trash: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  addRow: { gap: 12, paddingRight: 14 },
+  addRow: { gap: 8, paddingRight: 16, justifyContent: 'center' },
   addText: { fontSize: 16, lineHeight: 20, fontWeight: '600', color: colors.accentLight },
 });

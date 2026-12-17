@@ -1,4 +1,14 @@
-// Shared building blocks for the road setup steps. Same look as app/(onboarding)/onboarding-intake.tsx.
+// Shared building blocks for the road setup steps. Every value here is copied from
+// app/(onboarding)/onboarding-intake.tsx (layout, type, option rows, Continue button) and
+// app/(onboarding)/sport-selection.tsx (title + hint for long lists):
+//   inner      flex 1, space-between, paddingHorizontal spacing.xl
+//   topSection flex 1, content centered (long lists scroll)
+//   title      26 / 800 / lineHeight 36, centered, marginBottom spacing.xl (lineHeight 34 + marginBottom spacing.sm with a hint)
+//   hint       13 / 600 / colors.textMuted, centered, marginBottom spacing.lg
+//   option     border 1 colors.border, radius 12, paddingVertical 16, centered 16 / 600 textSecondary, gap 12
+//   selected   borderColor accent, bg accentSubtle, text accentLight
+//   button     bg accent, radius 12, paddingVertical 16, 16 / 700 white, disabled opacity 0.4, bottom paddingBottom spacing.xl
+//   haptics    selectionAsync on option tap, impactAsync(Light) on Continue
 
 import { type ReactNode } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
@@ -12,25 +22,27 @@ type LayoutProps = {
   subtitle?: string;
   children?: ReactNode;
   footer?: ReactNode;
-  /** Vertically center short content (intake style). Long, growing lists use 'top'. */
+  /** 'center' = intake style (short content centered). 'top' = sport-selection style, for lists that grow. */
   align?: 'center' | 'top';
 };
 
-/** Scrollable body + pinned footer. The flow supplies the progress bar and the transition wrapper. */
+/** Body (scrolls only when it must) + pinned footer. The flow supplies the progress bar and the transition wrapper. */
 export function StepLayout({ title, subtitle, children, footer, align = 'center' }: LayoutProps) {
   return (
-    <View style={styles.root}>
-      <ScrollView
-        style={styles.flex}
-        contentContainerStyle={[styles.scroll, align === 'center' ? styles.scrollCenter : styles.scrollTop]}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      >
-        {title ? <Text style={styles.title}>{title}</Text> : null}
-        {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
-        {children}
-      </ScrollView>
-      {footer ? <View style={styles.footer}>{footer}</View> : null}
+    <View style={styles.inner}>
+      <View style={styles.topSection}>
+        <ScrollView
+          style={styles.flex}
+          contentContainerStyle={[styles.scroll, align === 'center' ? styles.scrollCenter : styles.scrollTop]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          {title ? <Text style={[styles.title, subtitle ? styles.titleWithHint : null]}>{title}</Text> : null}
+          {subtitle ? <Text style={styles.hint}>{subtitle}</Text> : null}
+          {children}
+        </ScrollView>
+      </View>
+      {footer ? <View style={styles.bottom}>{footer}</View> : null}
     </View>
   );
 }
@@ -95,6 +107,7 @@ export function ErrorNote({ message }: { message: string }) {
 }
 
 export const stepStyles = StyleSheet.create({
+  /** The intake option list: `options: { gap: 12 }`. */
   group: { gap: 12 },
   sectionLabel: {
     fontSize: 13,
@@ -113,11 +126,12 @@ export const stepStyles = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: spacing.xl },
+  inner: { flex: 1, justifyContent: 'space-between', paddingHorizontal: spacing.xl },
+  topSection: { flex: 1 },
   flex: { flex: 1 },
-  scroll: { flexGrow: 1, paddingBottom: spacing.md },
-  scrollCenter: { justifyContent: 'center' },
-  scrollTop: { justifyContent: 'flex-start', paddingTop: spacing.md },
+  scroll: { flexGrow: 1 },
+  scrollCenter: { justifyContent: 'center', paddingVertical: spacing.sm },
+  scrollTop: { justifyContent: 'flex-start', paddingTop: spacing.md, paddingBottom: spacing.md },
   title: {
     fontSize: 26,
     fontWeight: '800',
@@ -126,15 +140,15 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: spacing.xl,
   },
-  subtitle: {
-    fontSize: 15,
-    color: colors.textSecondary,
-    lineHeight: 22,
+  titleWithHint: { lineHeight: 34, marginBottom: spacing.sm },
+  hint: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textMuted,
     textAlign: 'center',
-    marginTop: -spacing.md,
     marginBottom: spacing.lg,
   },
-  footer: { paddingBottom: spacing.xl, paddingTop: spacing.sm },
+  bottom: { paddingTop: spacing.sm, paddingBottom: spacing.xl },
   button: {
     backgroundColor: colors.accent,
     borderRadius: 12,

@@ -1,6 +1,7 @@
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { Animated, Image, StyleSheet, Text, View } from 'react-native';
 import { colors, spacing } from '@/lib/theme';
-import { PrimaryButton, StepLayout, stepStyles } from './ui';
+import { PrimaryButton, StepLayout } from './ui';
 
 const ZOE_PHOTO = require('../../../assets/road/zoe-frank.png') as number;
 
@@ -11,27 +12,41 @@ const BIO_ROWS = [
   { key: 'From', value: '[Personal detail]' },
 ] as const;
 
+/** Same entrance as we-can-train / unlocked-potential: the card fades in after 160 ms and springs from 0.94. */
 export function MeetZoeStep({ onContinue }: { onContinue: () => void }) {
+  const cardFade = useRef(new Animated.Value(0)).current;
+  const cardScale = useRef(new Animated.Value(0.94)).current;
+
+  useEffect(() => {
+    const delay = setTimeout(() => {
+      Animated.parallel([
+        Animated.timing(cardFade, { toValue: 1, duration: 340, useNativeDriver: true }),
+        Animated.spring(cardScale, { toValue: 1, friction: 7, tension: 80, useNativeDriver: true }),
+      ]).start();
+    }, 160);
+    return () => clearTimeout(delay);
+  }, [cardFade, cardScale]);
+
   return (
     <StepLayout footer={<PrimaryButton label="Start this road" onPress={onContinue} />}>
       <View style={styles.center}>
         <Image source={ZOE_PHOTO} style={styles.photo} accessibilityLabel="Zoe Frank" />
         <Text style={styles.name}>Zoe Frank</Text>
       </View>
-      <View style={[stepStyles.card, styles.bio]}>
+      <Animated.View style={[styles.card, { opacity: cardFade, transform: [{ scale: cardScale }] }]}>
         {BIO_ROWS.map((row, index) => (
           <View key={row.key} style={[styles.row, index > 0 && styles.rowBorder]}>
             <Text style={styles.rowKey}>{row.key}</Text>
             <Text style={styles.rowValue}>{row.value}</Text>
           </View>
         ))}
-      </View>
+      </Animated.View>
     </StepLayout>
   );
 }
 
 const styles = StyleSheet.create({
-  center: { alignItems: 'center' },
+  center: { alignItems: 'center', marginBottom: spacing.xl },
   photo: {
     width: 140,
     height: 140,
@@ -41,16 +56,22 @@ const styles = StyleSheet.create({
   name: {
     marginTop: spacing.md,
     fontSize: 28,
-    lineHeight: 34,
     fontWeight: '800',
-    letterSpacing: -0.4,
+    lineHeight: 36,
     color: colors.white,
     textAlign: 'center',
   },
-  bio: { marginTop: 22, borderRadius: 18 },
+  // we-can-train `pillarCard`.
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
   row: {
     minHeight: 54,
-    paddingHorizontal: 16,
+    paddingHorizontal: spacing.lg,
     paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
@@ -58,11 +79,11 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   rowBorder: { borderTopWidth: 1, borderTopColor: colors.border },
-  rowKey: { fontSize: 14, lineHeight: 18, fontWeight: '500', color: colors.textSecondary },
+  rowKey: { fontSize: 15, lineHeight: 22, fontWeight: '500', color: colors.textSecondary },
   rowValue: {
     flexShrink: 1,
     fontSize: 15,
-    lineHeight: 20,
+    lineHeight: 22,
     fontWeight: '600',
     color: colors.textPrimary,
     textAlign: 'right',

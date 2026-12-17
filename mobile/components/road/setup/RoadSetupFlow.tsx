@@ -1,11 +1,11 @@
 // One component for every road setup path (docs/PRD_zoe_road.md sections 2 and 3):
-//   onboarding: meet_zoe -> event -> intake -> eval (R Score questions) -> area -> phrases -> weakest -> meets -> zoom? -> plan
-//   migrated:   intro -> meet_zoe -> event -> intake -> area -> phrases -> weakest -> meets -> zoom? -> plan
-//               (Track & Field prompt: event -> intro -> meet_zoe -> intake -> ...)
-//   switched:   meet_zoe -> event -> intake -> area -> phrases -> weakest -> meets -> zoom? -> plan
+//   onboarding: meet_zoe -> event -> level -> health -> area -> phrases -> weakest -> meets -> personalizing (4 R Score pop-ups) -> zoom? -> plan
+//   migrated:   intro -> meet_zoe -> event -> level -> health -> area -> phrases -> weakest -> meets -> personalizing -> zoom? -> plan
+//               (Track & Field prompt: event -> intro -> meet_zoe -> level -> ...)
+//   switched:   meet_zoe -> event -> level -> health -> area -> phrases -> weakest -> meets -> personalizing -> zoom? -> plan
 // Look, progress bar, animations and back handling follow app/(onboarding)/onboarding-intake.tsx.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Animated, Dimensions, Easing, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRouter } from 'expo-router';
@@ -27,12 +27,13 @@ import type { EventGroup, Level, MeetInput, PhraseOption, RoadCatalog, SetupRequ
 import { colors, spacing } from '@/lib/theme';
 import { useWizardSwipeBackRight } from '@/lib/use-wizard-swipe-back';
 import { AreaStep } from './AreaStep';
-import { EvalStep } from './EvalStep';
 import { EventStep } from './EventStep';
-import { IntakeStep } from './IntakeStep';
+import { HealthStep } from './HealthStep';
 import { IntroStep } from './IntroStep';
+import { LevelStep } from './LevelStep';
 import { MeetsStep } from './MeetsStep';
 import { MeetZoeStep } from './MeetZoeStep';
+import { PersonalizingStep } from './PersonalizingStep';
 import { PhrasesStep, MAX_PHRASES } from './PhrasesStep';
 import { PlanStep } from './PlanStep';
 import { WeakestStep, MAX_WEAK_TOPICS } from './WeakestStep';
@@ -58,26 +59,40 @@ type Props = {
 function buildSequence(opts: {
   mode: FlowMode;
   startWithEventPrompt: boolean;
-  evalCount: number;
   hasMeets: boolean;
 }): string[] {
-  const evals = Array.from({ length: opts.evalCount }, (_, i) => `eval:${i}`);
-  const tail = ['area', 'phrases', 'weakest', 'meets', ...(opts.hasMeets ? ['zoom'] : []), 'plan'];
-  if (opts.mode === 'onboarding') return ['meet_zoe', 'event', 'intake', ...evals, ...tail];
+  const tail = [
+    'level',
+    'health',
+    'area',
+    'phrases',
+    'weakest',
+    'meets',
+    'personalizing',
+    ...(opts.hasMeets ? ['zoom'] : []),
+    'plan',
+  ];
+  if (opts.mode === 'onboarding') return ['meet_zoe', 'event', ...tail];
   if (opts.mode === 'migrated') {
-    return opts.startWithEventPrompt
-      ? ['event', 'intro', 'meet_zoe', 'intake', ...tail]
-      : ['intro', 'meet_zoe', 'event', 'intake', ...tail];
+    return opts.startWithEventPrompt ? ['event', 'intro', 'meet_zoe', ...tail] : ['intro', 'meet_zoe', 'event', ...tail];
   }
-  return ['meet_zoe', 'event', 'intake', ...tail];
+  return ['meet_zoe', 'event', ...tail];
+}
+
+/** Screens that animate themselves out and are never revisited by going back. */
+function isTransient(screen: string | undefined): boolean {
+  return screen === 'zoom' || screen === 'personalizing';
 }
 
 function resolveIndex(sequence: string[], screen: string): number {
   const exact = sequence.indexOf(screen);
   if (exact >= 0) return exact;
-  // The zoom screen only exists with a meet; an R Score question past the end of the catalog is moot.
+  // Saved progress from older builds: the single intake page became level + health, and the separate
+  // R Score question pages ("eval:N") now live inside the personalizing screen, after the meets.
+  if (screen === 'intake') return Math.max(0, sequence.indexOf('level'));
+  if (screen.startsWith('eval')) return Math.max(0, sequence.indexOf('area'));
+  // The zoom screen only exists with a meet.
   if (screen === 'zoom') return Math.max(0, sequence.indexOf('plan'));
-  if (screen.startsWith('eval:')) return Math.max(0, sequence.indexOf('area'));
   return 0;
 }
 
@@ -108,6 +123,9 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
 
   const fade = useRef(new Animated.Value(1)).current;
   const sheetTranslateX = useRef(new Animated.Value(0)).current;
+  /** Forward steps slide in from the right while they fade in (the rest of onboarding slides forward too). */
+  const enterX = useRef(new Animated.Value(0)).current;
+  const stageX = useRef(Animated.add(sheetTranslateX, enterX)).current;
   const dirRef = useRef<'fwd' | 'back'>('fwd');
   const backingRef = useRef(false);
   /** Set right before a programmatic leave so the beforeRemove guard lets it through. */
@@ -153,14 +171,15 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
 
   // ---- sequence ----------------------------------------------------------------------------------------------
 
+  /** The four R Score pop-ups on the personalizing screen: onboarding only, and none if the catalog has none. */
   const evalQuestions = useMemo(
-    () => (mode === 'onboarding' && catalog ? catalog.eval_questions : []),
+    () => (mode === 'onboarding' && catalog ? catalog.eval_questions.slice(0, 4) : []),
     [mode, catalog],
   );
   const hasMeets = draft.meets.length > 0;
   const sequence = useMemo(
-    () => buildSequence({ mode, startWithEventPrompt, evalCount: evalQuestions.length, hasMeets }),
-    [mode, startWithEventPrompt, evalQuestions.length, hasMeets],
+    () => buildSequence({ mode, startWithEventPrompt, hasMeets }),
+    [mode, startWithEventPrompt, hasMeets],
   );
   const index = resolveIndex(sequence, screen);
   const current = sequence[index] ?? initialScreen;
@@ -223,8 +242,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     slideOut(() => {
       const seq = sequenceRef.current;
       let target = indexRef.current - 1;
-      // Going back never replays the zoom animation.
-      if (seq[target] === 'zoom' && target > 0) target -= 1;
+      // Going back never replays the zoom animation or the personalizing screen.
+      while (isTransient(seq[target]) && target > 0) target -= 1;
       setScreen(seq[target] ?? seq[0]);
     });
   }, [slideOut]);
@@ -255,13 +274,19 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     },
   );
 
-  useEffect(() => {
+  // Same 380 ms fade as onboarding-intake. Layout effect so the new step never shows for a frame at full opacity.
+  useLayoutEffect(() => {
     backingRef.current = false;
     fade.setValue(0);
-    if (dirRef.current === 'back') sheetTranslateX.setValue(0);
-    Animated.timing(fade, { toValue: 1, duration: 380, useNativeDriver: true }).start();
+    const forward = dirRef.current !== 'back';
+    if (!forward) sheetTranslateX.setValue(0);
+    enterX.setValue(forward ? 40 : 0);
+    Animated.parallel([
+      Animated.timing(fade, { toValue: 1, duration: 380, useNativeDriver: true }),
+      Animated.timing(enterX, { toValue: 0, duration: 380, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+    ]).start();
     dirRef.current = 'fwd';
-  }, [current, fade, sheetTranslateX]);
+  }, [current, fade, sheetTranslateX, enterX]);
 
   // ---- answers -----------------------------------------------------------------------------------------------
 
@@ -326,9 +351,9 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
 
   const setMeets = (meets: MeetInput[]) => setDraft((d) => ({ ...d, meets }));
 
+  /** An R Score pop-up answer (personalizing screen). The screen resumes by itself; no navigation here. */
   const answerEval = (key: string, value: number) => {
     setDraft((d) => ({ ...d, eval: { ...d.eval, [key]: value } }));
-    goNext();
   };
 
   // ---- preview / finish ----------------------------------------------------------------------------------------
@@ -339,7 +364,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     () => buildSetupAnswers({ ...draft, meets: draft.meets.filter((m) => m.date >= today) }, setupMode),
     [draft, setupMode, today],
   );
-  const preview = usePreview(previewAnswers, stepKey === 'zoom' || stepKey === 'plan');
+  // Starts while the personalizing screen plays so the zoom and plan steps are usually ready.
+  const preview = usePreview(previewAnswers, stepKey === 'personalizing' || stepKey === 'zoom' || stepKey === 'plan');
 
   const handleNotDistance = async () => {
     if (eventBusy) return;
@@ -408,27 +434,16 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
             error={eventError}
           />
         );
-      case 'intake':
+      case 'level':
+        return <LevelStep level={draft.level} onLevel={setLevel} onContinue={goNext} />;
+      case 'health':
         return (
-          <IntakeStep
-            level={draft.level}
+          <HealthStep
             health={draft.health}
-            onLevel={setLevel}
             onHealth={(health) => setDraft((d) => ({ ...d, health }))}
             onContinue={goNext}
           />
         );
-      case 'eval': {
-        const question = evalQuestions[Number(current.split(':')[1])];
-        if (!question) return null;
-        return (
-          <EvalStep
-            question={question}
-            selected={draft.eval[question.key] ?? null}
-            onAnswer={(value) => answerEval(question.key, value)}
-          />
-        );
-      }
       case 'area':
         return <AreaStep areas={catalog.areas} selected={draft.struggle_area} onSelect={setArea} onContinue={goNext} />;
       case 'phrases': {
@@ -450,6 +465,16 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
       }
       case 'meets':
         return <MeetsStep meets={draft.meets} onChange={setMeets} onContinue={goNext} onSkip={goNext} />;
+      case 'personalizing':
+        return (
+          <PersonalizingStep
+            draft={draft}
+            questions={evalQuestions}
+            showTrust={mode === 'onboarding'}
+            onAnswer={answerEval}
+            onDone={goNext}
+          />
+        );
       case 'zoom':
         return <ZoomStep preview={preview.state} onRetry={preview.retry} onContinue={goNext} />;
       case 'plan':
@@ -490,7 +515,7 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     );
   } else {
     body = (
-      <Animated.View style={[styles.inner, { opacity: fade, transform: [{ translateX: sheetTranslateX }] }]}>
+      <Animated.View style={[styles.inner, { opacity: fade, transform: [{ translateX: stageX }] }]}>
         <View key={current} style={styles.inner}>
           {renderStep()}
         </View>
