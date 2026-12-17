@@ -92,7 +92,8 @@ const SelectBodySchema = z.object({
 //                        "More programs you might like" rail. Non-dev users only
 //                        ever see production_ready programs, plus a pack whose
 //                        preview_user_id is their account. is_dev accounts also
-//                        see every preview pack.
+//                        see unpublished packs, except one whose preview_user_id
+//                        names a different account.
 //                        Each row carries the user's per-pack
 //                        progress (started / current_day) so the client can offer
 //                        Continue vs Restart.
@@ -187,7 +188,7 @@ async function handleList(
 ): Promise<Response> {
   let query = supabase
     .from("programs")
-    .select("id, title, sport, coach_id, cover_image, preview_user_id")
+    .select("id, title, sport, coach_id, cover_image, preview_user_id, production_ready")
     .eq("published", true);
   if (!includeActive) query = query.neq("id", activeProgramId);
   if (!isDev) {
@@ -201,10 +202,19 @@ async function handleList(
     return errorResponse(500, "INTERNAL_ERROR", "Failed to fetch programs", requestId);
   }
   // A preview_user_id on a live pack still hides it from other non-dev
-  // accounts. Dev accounts keep seeing it.
+  // accounts. Dev accounts keep seeing a live locked pack. An unpublished
+  // pack named to one account is hidden from every other account.
   const programs = (programRows ?? []).filter(
-    (p: { preview_user_id?: string | null }) =>
-      !previewLockedOut(p.preview_user_id, userId, isDev),
+    (p: { preview_user_id?: string | null; production_ready?: boolean }) => {
+      if (previewLockedOut(p.preview_user_id, userId, isDev)) return false;
+      if (
+        p.production_ready === false &&
+        !canSeeUnreleased(p.preview_user_id, userId, isDev)
+      ) {
+        return false;
+      }
+      return true;
+    },
   );
 
   const programIds = (programs ?? []).map((p: { id: string }) => p.id);

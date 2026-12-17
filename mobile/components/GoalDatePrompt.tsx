@@ -357,7 +357,6 @@ export default function GoalDatePrompt({
   };
 
   const kindWord = details.kind === 'goal' ? 'goal' : 'competition';
-  const doneName = details.title.trim() || `your ${kindWord}`;
   const stepStyle = {
     opacity: stepAnim,
     transform: [{ translateY: stepAnim.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }],
@@ -449,7 +448,6 @@ export default function GoalDatePrompt({
                     </Animated.View>
                     {hit === 'yes' ? <Text style={styles.eyebrow}>NAILED IT</Text> : null}
                     <Text style={styles.title}>{reflectPrompt.title}</Text>
-                    <Text style={styles.body}>Optional. A sentence is plenty.</Text>
                     <TextInput
                       style={[styles.input, styles.inputReflect]}
                       value={reflection}
@@ -477,7 +475,6 @@ export default function GoalDatePrompt({
                           ? 'Your goal'
                           : 'What are you training for?'}
                     </Text>
-                    <Text style={styles.body}>Game, meet, race, tryout, or personal goal. Pick the day.</Text>
 
                     <View style={styles.kindRow}>
                       {([
@@ -620,9 +617,6 @@ export default function GoalDatePrompt({
                     </Animated.View>
                     <Text style={styles.doneDays}>
                       {savedDays === 0 ? 'It\u2019s today' : `${savedDays} ${savedDays === 1 ? 'day' : 'days'}`}
-                    </Text>
-                    <Text style={styles.body}>
-                      {savedDays === 0 ? 'Go get it.' : `until ${doneName}. Let\u2019s get to work.`}
                     </Text>
                     {details.target.trim() ? (
                       <Text style={styles.quote}>{`\u201C${details.target.trim()}\u201D`}</Text>

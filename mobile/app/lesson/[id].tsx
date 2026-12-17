@@ -6,6 +6,7 @@ import {
   AppState,
   AppStateStatus,
   BackHandler,
+  Easing,
   Image,
   Linking,
   Modal,
@@ -27,9 +28,10 @@ import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-au
 import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
 import { apiFetch } from '@/lib/api';
-import { bustCache } from '@/lib/api-cache';
+import { bustCache, getCached } from '@/lib/api-cache';
+import { celebrationMatches, predictLessonGains } from '@/lib/completion-preview';
+import { getDeviceLocalCalendarYmd } from '@/lib/device-calendar';
 import { takePrefetchedLessonDetail } from '@/lib/lesson-prefetch';
-import { registerForPushNotifications } from '@/lib/push-notifications';
 import { loadWorkoutSchedule, setWorkoutSchedule } from '@/lib/workout-schedule';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { supabase } from '@/lib/supabase';
@@ -74,7 +76,8 @@ import {
 // Types
 // ---------------------------------------------------------------------------
 
-type TimedTextCue = { start_s: number; text: string };
+type TimedTextWord = { text: string; start_s: number };
+type TimedTextCue = { start_s: number; text: string; words?: TimedTextWord[] };
 type HapticIntensity = 'light' | 'medium' | 'heavy';
 type HapticCue = { at_offset_seconds: number; intensity: HapticIntensity };
 type HapticPattern = { cycle_seconds: number; cues: HapticCue[] };
@@ -347,15 +350,12 @@ const BASELINE_SCORE_VALUES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 
 type MacScoreSnapshot = Record<MacCategory, number>;
 
-/** Server evening nudge hour (push-reminders Edge Function); mirrors Home. */
-const SERVER_EVENING_NUDGE_HOUR = 19;
-
 function formatReminderTime(hour: number, minute: number): string {
   const h12 = hour % 12 === 0 ? 12 : hour % 12;
   return `${h12}:${minute.toString().padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`;
 }
 
-/** Same key Home uses for its reminders pre-prompt, so a user is asked once across both. */
+/** Home's pre-prompt key. Setting a time here also retires that ask. */
 function pushPromptShownKey(userId: string): string {
   return `relentless:push_prompt_shown:${userId}`;
 }
@@ -363,8 +363,11 @@ function pushPromptShownKey(userId: string): string {
 const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 
 const CONFETTI_COLORS = [...MAC_ORDER.map((cat) => MAC_COLORS[cat]), '#f59e0b'] as const;
-/** Rings render first, then the green gain grows in. */
-const RING_GAIN_DELAY_MS = 700;
+const CELEBRATE_SOUND = require('../../assets/sounds/workout-complete.wav') as number;
+const STREAK_SOUND = require('../../assets/sounds/streak-ignite.wav') as number;
+const CONFETTI_POP_SOUND = require('../../assets/sounds/confetti-pop.wav') as number;
+/** Rings render first, then the green gain grows in. Short so it lands with the trophy. */
+const RING_GAIN_DELAY_MS = 260;
 /** Replay button stays disabled for one full burst so taps can't stack. */
 const CONFETTI_REPLAY_COOLDOWN_MS = 2400;
 
@@ -676,11 +679,11 @@ export default function LessonPlayerScreen() {
   const [journalExerciseContext, setJournalExerciseContext] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [doneDeltas, setDoneDeltas] = useState<Record<string, { amount: number; reason: string }> | null>(null);
-  /** Post-completion MAC scores from the server; null until the save returns. */
+  /** MAC scores for the trophy screen. Preview fills these before the save returns. */
   const [doneScores, setDoneScores] = useState<MacScoreSnapshot | null>(null);
-  /** Trophy shows immediately; Continue waits for the server to confirm the save. */
-  const [completionSaved, setCompletionSaved] = useState(false);
   const [completionFailed, setCompletionFailed] = useState(false);
+  /** True only while Continue is waiting on a save that has not finished yet. */
+  const [continueLocked, setContinueLocked] = useState(false);
   const [confettiKey, setConfettiKey] = useState(0);
   const [confettiCoolingDown, setConfettiCoolingDown] = useState(false);
   const confettiCooldownUntilRef = useRef(0);
@@ -810,7 +813,8 @@ export default function LessonPlayerScreen() {
   const streakAnim1 = useRef(new Animated.Value(0)).current;
   const streakAnim2 = useRef(new Animated.Value(0)).current;
   const streakScale = useRef(new Animated.Value(0.3)).current;
-  const glowPulse = useRef(new Animated.Value(1)).current;
+  const glowPulse = useRef(new Animated.Value(0)).current;
+  const trophyShockwave = useRef(new Animated.Value(0)).current;
 
   // Legacy flat-mode state
   const [elapsed, setElapsed] = useState(0);
@@ -824,6 +828,9 @@ export default function LessonPlayerScreen() {
   const [audioFileIndex, setAudioFileIndex] = useState(0);
   const [currentAudioUrl, setCurrentAudioUrl] = useState<string | null>(null);
   const [onScreenText, setOnScreenText] = useState('');
+  // Word-lit captions. Null keeps the plain card other packs already use.
+  const [captionWords, setCaptionWords] = useState<TimedTextWord[] | null>(null);
+  const [spokenWordCount, setSpokenWordCount] = useState(0);
   const [exerciseElapsed, setExerciseElapsed] = useState(0);
   /** Wall ms into the current timed_exercise; drives breath phase labels in sync with the circle. */
   const [exerciseWallMs, setExerciseWallMs] = useState(0);
@@ -891,6 +898,8 @@ export default function LessonPlayerScreen() {
   // Text cue tracking — guards against conflicting animations and backward regression
   const lastCueRef = useRef('');
   const highestCueIndexRef = useRef(-1);
+  const displayedCueRef = useRef('');
+  const spokenWordCountRef = useRef(0);
 
   // Audio cue bar animations — 5 bars with random scaleY for organic movement
   const NUM_AUDIO_BARS = 5;
@@ -976,18 +985,108 @@ export default function LessonPlayerScreen() {
     updateInterval: 1000,
     downloadFirst: false,
   });
+  // Bundled SFX, pre-decoded at mount so celebration moments play on frame 0.
+  const celebratePlayer = useAudioPlayer(CELEBRATE_SOUND, { updateInterval: 1000 });
+  const streakPlayer = useAudioPlayer(STREAK_SOUND, { updateInterval: 1000 });
+  const confettiPopPlayer = useAudioPlayer(CONFETTI_POP_SOUND, { updateInterval: 1000 });
 
-  // Snapshot pre-completion streak date so we can skip the celebration
-  // for second+ lessons on the same day.
+  const playerRef = useRef(player);
+  playerRef.current = player;
+  const ambientPlayerRef = useRef(ambientPlayer);
+  ambientPlayerRef.current = ambientPlayer;
+  const celebratePlayerRef = useRef(celebratePlayer);
+  celebratePlayerRef.current = celebratePlayer;
+  const streakPlayerRef = useRef(streakPlayer);
+  streakPlayerRef.current = streakPlayer;
+  const confettiPopPlayerRef = useRef(confettiPopPlayer);
+  confettiPopPlayerRef.current = confettiPopPlayer;
+
+  const playBundledSfx = useCallback((sfx: ReturnType<typeof useAudioPlayer>, volume = 0.9) => {
+    try {
+      sfx.volume = volume;
+      if (sfx.currentTime > 0.01) {
+        void sfx.seekTo(0).then(() => {
+          try { sfx.play(); } catch { /* sfx is optional */ }
+        }).catch(() => {});
+      } else {
+        sfx.play();
+      }
+    } catch { /* sfx is optional */ }
+  }, []);
+
+  // Snapshot pre-completion streak date (and active week dates) so we can skip
+  // the streak screen for second+ lessons on the same day or show it instantly.
   useEffect(() => {
-    apiFetch<{ last_activity_date: string | null; current_streak: number }>('/streak')
+    const cachedStreak = getCached<{
+      last_activity_date?: string | null;
+      current_streak?: number;
+      recent_active_dates?: string[];
+    }>('/streak');
+    if (cachedStreak) {
+      preStreakDateRef.current = cachedStreak.last_activity_date ?? null;
+      preStreakCountRef.current =
+        typeof cachedStreak.current_streak === 'number' ? cachedStreak.current_streak : null;
+      if (Array.isArray(cachedStreak.recent_active_dates)) {
+        prefetchedActiveDatesRef.current = cachedStreak.recent_active_dates;
+      }
+    }
+    apiFetch<{
+      last_activity_date: string | null;
+      current_streak: number;
+      recent_active_dates?: string[];
+    }>('/streak')
       .then(({ data }) => {
         preStreakDateRef.current = data?.last_activity_date ?? null;
         preStreakCountRef.current =
           typeof data?.current_streak === 'number' ? data.current_streak : null;
+        if (Array.isArray(data?.recent_active_dates)) {
+          prefetchedActiveDatesRef.current = data.recent_active_dates;
+        }
       })
-      .catch(() => { /* snapshot is best-effort; both refs stay null */ });
+      .catch(() => { /* snapshot is best-effort; refs keep cached or null values */ });
   }, []);
+
+  // Seed celebration ring preview from warm Home/Library cache as soon as the
+  // lesson loads so even very short sessions paint rings on frame 0.
+  useEffect(() => {
+    if (!lesson || celebrationPreviewRef.current?.lessonId === lesson.id) return;
+    const cached = getCached<{
+      mindfulness_score?: number;
+      acceptance_score?: number;
+      commitment_score?: number;
+      tag_daily_counts?: Partial<Record<MacCategory, number>>;
+      completed_today_lesson_ids?: string[];
+    }>('/progress');
+    if (
+      !cached ||
+      typeof cached.mindfulness_score !== 'number' ||
+      typeof cached.acceptance_score !== 'number' ||
+      typeof cached.commitment_score !== 'number' ||
+      !cached.tag_daily_counts ||
+      !Array.isArray(cached.completed_today_lesson_ids)
+    ) {
+      return;
+    }
+    const base: MacScoreSnapshot = {
+      mindfulness: cached.mindfulness_score,
+      acceptance: cached.acceptance_score,
+      commitment: cached.commitment_score,
+    };
+    const predicted = predictLessonGains({
+      lessonId: lesson.id,
+      lessonTitle: lesson.title,
+      categories: lesson.categories ?? [],
+      scores: base,
+      tagDailyCounts: cached.tag_daily_counts,
+      completedTodayLessonIds: cached.completed_today_lesson_ids,
+    });
+    celebrationPreviewRef.current = {
+      lessonId: lesson.id,
+      localDate: getDeviceLocalCalendarYmd(),
+      scores: predicted.scores,
+      deltas: predicted.deltas,
+    };
+  }, [lesson]);
 
   // -----------------------------------------------------------------------
   // Load lesson — fetch once per lesson ID. Skip if the same lesson is
@@ -1130,6 +1229,22 @@ export default function LessonPlayerScreen() {
   // Complete lesson (reads from refs to avoid stale closures)
   // -----------------------------------------------------------------------
   const completingRef = useRef(false);
+  const leavingRef = useRef(false);
+  const completionSavedRef = useRef(false);
+  const completionFlightRef = useRef<Promise<boolean> | null>(null);
+  const celebrationWarmFlightRef = useRef<string | null>(null);
+  const celebrationPreviewRef = useRef<{
+    lessonId: string;
+    localDate: string;
+    scores: MacScoreSnapshot;
+    deltas: Record<string, { amount: number; reason: string }> | null;
+  } | null>(null);
+  const doneScoresRef = useRef<MacScoreSnapshot | null>(null);
+  const doneDeltasRef = useRef<Record<string, { amount: number }> | null>(null);
+  const completedStreakRef = useRef<{ current_streak: number; last_activity_date: string | null } | null>(null);
+  const prefetchedActiveDatesRef = useRef<string[] | null>(null);
+  /** Server said this completion finished the pack. Set before the save promise resolves. */
+  const packFinishedRef = useRef(false);
   // Stable per completion attempt: reused across retries of the same attempt
   // (so the server's idempotency layer actually dedupes), regenerated only
   // after a successful completion. A new lesson screen mount = new ref = new
@@ -1137,14 +1252,37 @@ export default function LessonPlayerScreen() {
   const idempotencyKeyRef = useRef<string | null>(null);
   const journalSavedRef = useRef(false);
 
+  const applyCelebrationPreview = useCallback((preview: NonNullable<typeof celebrationPreviewRef.current>) => {
+    if (completionSavedRef.current || doneScoresRef.current) return;
+    doneScoresRef.current = preview.scores;
+    doneDeltasRef.current = preview.deltas;
+    setDoneScores(preview.scores);
+    if (preview.deltas) setDoneDeltas(preview.deltas);
+  }, []);
+
   const completeLesson = useCallback(async () => {
     const currentLesson = lessonRef.current;
     if (!currentLesson || completingRef.current) return;
     const priorPhase = phaseRef.current;
     completingRef.current = true;
+    leavingRef.current = false;
+    completionSavedRef.current = false;
+    completedStreakRef.current = null;
+    packFinishedRef.current = false;
+    setContinueLocked(false);
     setSubmitting(true);
-    setCompletionSaved(false);
     setCompletionFailed(false);
+
+    const preview = celebrationPreviewRef.current;
+    const today = getDeviceLocalCalendarYmd();
+    if (preview && preview.lessonId === currentLesson.id && preview.localDate === today) {
+      doneScoresRef.current = preview.scores;
+      doneDeltasRef.current = preview.deltas;
+      setDoneScores(preview.scores);
+      if (preview.deltas) setDoneDeltas(preview.deltas);
+    }
+
+    // Trophy, rings, confetti, and Continue paint now. The save runs behind them.
     setPhase('done');
     progressAnim.setValue(1);
 
@@ -1169,63 +1307,75 @@ export default function LessonPlayerScreen() {
         .slice(2, 10)}`;
     }
 
-    const exerciseParts = journalPartsRef.current.filter(Boolean);
-    const answer = journalTextRef.current.trim();
-    const prompt =
-      journalPromptRef.current.trim() ||
-      (currentLesson.reflection_prompt?.trim() ?? '');
-    const journalTail: string[] = [];
-    if (prompt && answer) journalTail.push(`${prompt}\n\n${answer}`);
-    else if (answer) journalTail.push(answer);
-    else if (prompt && exerciseParts.length === 0) journalTail.push(prompt);
-    const parts = [...exerciseParts, ...journalTail].filter(Boolean);
-    // A completion retry (Try again) must not post the same journal twice.
-    if (parts.length > 0 && !journalSavedRef.current) {
-      const journalBody = { body: parts.join('\n\n---\n\n'), lesson_id: currentLesson.id };
-      let journal = await apiFetch('/journal', { method: 'POST', body: journalBody });
-      // One retry, only for transient failures (network blip, gateway/5xx,
-      // limiter 503/429). Validation/auth/not-found errors won't fix themselves.
-      if (journal.error && JOURNAL_RETRYABLE_CODES.has(journal.errorCode ?? '')) {
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        journal = await apiFetch('/journal', { method: 'POST', body: journalBody });
-      }
-      // Never block lesson completion on a journal save failure — just surface
-      // a non-blocking notice on the completion screen.
-      if (journal.error) setJournalSaveFailed(true);
-      else {
-        journalSavedRef.current = true;
-        setJournalSaveFailed(false);
-      }
-    }
+    const flight = (async (): Promise<boolean> => {
+      const exerciseParts = journalPartsRef.current.filter(Boolean);
+      const answer = journalTextRef.current.trim();
+      const prompt =
+        journalPromptRef.current.trim() ||
+        (currentLesson.reflection_prompt?.trim() ?? '');
+      const journalTail: string[] = [];
+      if (prompt && answer) journalTail.push(`${prompt}\n\n${answer}`);
+      else if (answer) journalTail.push(answer);
+      else if (prompt && exerciseParts.length === 0) journalTail.push(prompt);
+      const parts = [...exerciseParts, ...journalTail].filter(Boolean);
 
-    const { data: completeData, error } = await apiFetch<{
-      progress?: {
-        mindfulness_score?: number;
-        acceptance_score?: number;
-        commitment_score?: number;
-        deltas?: Record<string, { amount: number; reason: string }>;
-      };
-      pack_completed?: boolean;
-      pack_title?: string | null;
-      pack_cover_image?: string | null;
-    }>(`/lessons/${currentLesson.id}/complete`, {
-      method: 'POST',
-      headers: { 'Idempotency-Key': idempotencyKeyRef.current },
-    });
+      const journalTask = (async () => {
+        // A completion retry (Try again) must not post the same journal twice.
+        if (parts.length === 0 || journalSavedRef.current) return;
+        const journalBody = { body: parts.join('\n\n---\n\n'), lesson_id: currentLesson.id };
+        let journal = await apiFetch('/journal', { method: 'POST', body: journalBody });
+        // One retry, only for transient failures (network blip, gateway/5xx,
+        // limiter 503/429). Validation/auth/not-found errors won't fix themselves.
+        if (journal.error && JOURNAL_RETRYABLE_CODES.has(journal.errorCode ?? '')) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          journal = await apiFetch('/journal', { method: 'POST', body: journalBody });
+        }
+        // Never block lesson completion on a journal save failure — just surface
+        // a non-blocking notice on the completion screen.
+        if (journal.error) setJournalSaveFailed(true);
+        else {
+          journalSavedRef.current = true;
+          setJournalSaveFailed(false);
+        }
+      })();
 
-    if (error) {
-      completingRef.current = false;
-      // Keep idempotencyKeyRef so a retry reuses the same key (server dedupes).
-      setSubmitting(false);
-      setErrorMsg(error);
-      setCompletionFailed(true);
-      setPhase('error');
-      progressAnim.setValue(0);
-    } else {
+      const completeTask = apiFetch<{
+        progress?: {
+          mindfulness_score?: number;
+          acceptance_score?: number;
+          commitment_score?: number;
+          deltas?: Record<string, { amount: number; reason: string }>;
+        };
+        streak?: {
+          current_streak: number;
+          last_activity_date: string | null;
+        };
+        pack_completed?: boolean;
+        pack_title?: string | null;
+        pack_cover_image?: string | null;
+      }>(`/lessons/${currentLesson.id}/complete`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKeyRef.current ?? '' },
+      });
+
+      const [, complete] = await Promise.all([journalTask, completeTask]);
+      const { data: completeData, error } = complete;
+
+      if (error) {
+        completingRef.current = false;
+        // Keep idempotencyKeyRef so a retry reuses the same key (server dedupes).
+        setSubmitting(false);
+        setContinueLocked(false);
+        setErrorMsg(error);
+        setCompletionFailed(true);
+        setPhase('error');
+        progressAnim.setValue(0);
+        return false;
+      }
+
       idempotencyKeyRef.current = null;
       if (completeData?.progress?.deltas) {
         setPendingGainDeltas(completeData.progress.deltas as any);
-        setDoneDeltas(completeData.progress.deltas);
       }
       const p = completeData?.progress;
       if (
@@ -1233,13 +1383,27 @@ export default function LessonPlayerScreen() {
         typeof p.acceptance_score === 'number' &&
         typeof p.commitment_score === 'number'
       ) {
-        setDoneScores({
+        const nextScores: MacScoreSnapshot = {
           mindfulness: p.mindfulness_score,
           acceptance: p.acceptance_score,
           commitment: p.commitment_score,
-        });
+        };
+        const nextDeltas = p.deltas ?? {};
+        if (!celebrationMatches(doneScoresRef.current, doneDeltasRef.current, nextScores, nextDeltas)) {
+          doneScoresRef.current = nextScores;
+          doneDeltasRef.current = nextDeltas;
+          setDoneScores(nextScores);
+          setDoneDeltas(nextDeltas);
+        }
+      }
+      if (completeData?.streak && typeof completeData.streak.current_streak === 'number') {
+        completedStreakRef.current = {
+          current_streak: completeData.streak.current_streak,
+          last_activity_date: completeData.streak.last_activity_date ?? null,
+        };
       }
       if (completeData?.pack_completed) {
+        packFinishedRef.current = true;
         setPackComplete({
           title: completeData.pack_title ?? null,
           coverImage: completeData.pack_cover_image ?? null,
@@ -1249,6 +1413,7 @@ export default function LessonPlayerScreen() {
           title: completeData.pack_title ?? currentLesson.program_title ?? null,
         });
       } else {
+        packFinishedRef.current = false;
         // Lets Home tell a post-lesson return from a plain tab switch, since
         // leaving a lesson is a bare router.back() with no params.
         markLessonCompletedForReferral();
@@ -1267,16 +1432,14 @@ export default function LessonPlayerScreen() {
           : null,
       });
       incrementLessonsCompleted();
-      // The trophy is already up; the save confirming is the celebration beat.
-      // Last-lesson packs continue to pack_congrats, then first-time rating + feedback.
+      completionSavedRef.current = true;
       setSubmitting(false);
-      setCompletionSaved(true);
-      fireConfetti();
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      setTimeout(() => {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-      }, 140);
-    }
+      setContinueLocked(false);
+      return true;
+    })();
+
+    completionFlightRef.current = flight;
+    await flight;
   }, []);
 
   const goHomeAfterPack = useCallback(() => {
@@ -1288,7 +1451,7 @@ export default function LessonPlayerScreen() {
   // Same leave as a normal lesson (back), except a first pack-finish must
   // land on Home so the suggestion card can show.
   const leaveLessonAfterCelebration = useCallback(() => {
-    if (packComplete) {
+    if (packFinishedRef.current || packComplete) {
       goHomeAfterPack();
       return;
     }
@@ -1296,44 +1459,71 @@ export default function LessonPlayerScreen() {
     router.back();
   }, [packComplete, goHomeAfterPack, router]);
 
+  const showStreakFromSave = useCallback((count: number, activeDates: string[] | null, track: boolean) => {
+    setStreakCount(count);
+    setStreakActiveDates(activeDates);
+    const priorCount = preStreakCountRef.current;
+    if (
+      track &&
+      !streakExtendedFiredRef.current &&
+      (priorCount === null || count > priorCount)
+    ) {
+      streakExtendedFiredRef.current = true;
+      trackStreakExtended({
+        new_streak_count: count,
+        program_day: lessonRef.current?.program_day ?? null,
+      });
+    }
+    setPhase('streak');
+  }, []);
+
   const continueAfterCelebration = useCallback(async () => {
-    const now = new Date();
-    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const localToday = getDeviceLocalCalendarYmd();
     if (preStreakDateRef.current === localToday) {
       leaveLessonAfterCelebration();
+      return;
+    }
+    const fromSave = completedStreakRef.current;
+    if (fromSave) {
+      const prefetched = prefetchedActiveDatesRef.current;
+      const dates = prefetched ? [...new Set([...prefetched, localToday])] : null;
+      showStreakFromSave(fromSave.current_streak, dates, true);
       return;
     }
     const { data } = await apiFetch<{ current_streak: number; recent_active_dates?: string[] }>(
       '/streak',
     );
     const newCount = data?.current_streak ?? 1;
-    setStreakCount(newCount);
-    setStreakActiveDates(Array.isArray(data?.recent_active_dates) ? data.recent_active_dates : null);
-    const priorCount = preStreakCountRef.current;
-    if (
-      !streakExtendedFiredRef.current &&
-      typeof data?.current_streak === 'number' &&
-      (priorCount === null || newCount > priorCount)
-    ) {
-      streakExtendedFiredRef.current = true;
-      trackStreakExtended({
-        new_streak_count: newCount,
-        program_day: lessonRef.current?.program_day ?? null,
-      });
-    }
-    setPhase('streak');
-  }, [leaveLessonAfterCelebration]);
+    showStreakFromSave(
+      newCount,
+      Array.isArray(data?.recent_active_dates) ? data.recent_active_dates : null,
+      typeof data?.current_streak === 'number',
+    );
+  }, [leaveLessonAfterCelebration, showStreakFromSave]);
 
-  const continueFromTrophy = useCallback(() => {
-    if (packComplete || isLastLessonOfPack(lessonRef.current)) {
+  const continueFromTrophy = useCallback(async () => {
+    if (leavingRef.current) return;
+    leavingRef.current = true;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const flight = completionFlightRef.current;
+    if (!completionSavedRef.current && flight) {
+      setContinueLocked(true);
+      const ok = await flight;
+      if (!ok || phaseRef.current === 'error') {
+        leavingRef.current = false;
+        setContinueLocked(false);
+        return;
+      }
+    }
+    if (packFinishedRef.current || packComplete || isLastLessonOfPack(lessonRef.current)) {
       setPhase('pack_congrats');
       return;
     }
-    void continueAfterCelebration();
+    await continueAfterCelebration();
   }, [packComplete, continueAfterCelebration]);
 
   const continueFromPackCongrats = useCallback(() => {
-    if (packComplete) {
+    if (packFinishedRef.current || packComplete) {
       setPackRatingVisible(true);
       setPhase('pack_complete');
       return;
@@ -1602,8 +1792,12 @@ export default function LessonPlayerScreen() {
       // Reset text and cue tracking — timed-text effect handles fade-in on first cue
       lastCueRef.current = '';
       highestCueIndexRef.current = -1;
+      displayedCueRef.current = '';
+      spokenWordCountRef.current = 0;
       textFade.setValue(0);
       setOnScreenText('');
+      setCaptionWords(null);
+      setSpokenWordCount(0);
       // Reset audio fallback state
       audioFallbackActive.current = false;
       if (audioFallbackTimerRef.current) { clearInterval(audioFallbackTimerRef.current); audioFallbackTimerRef.current = null; }
@@ -1867,14 +2061,36 @@ export default function LessonPlayerScreen() {
     if (activeCueIdx < highestCueIndexRef.current) return;
     highestCueIndexRef.current = activeCueIdx;
 
-    const activeCue = cues[activeCueIdx]?.text ?? '';
+    const cue = cues[activeCueIdx];
+    const activeCue = cue?.text ?? '';
+    const words = cue?.words?.length ? cue.words : null;
+    const countSpoken = (list: TimedTextWord[] | null) => {
+      if (!list) return 0;
+      let count = 0;
+      for (let i = 0; i < list.length; i++) {
+        if (absoluteTime >= list[i].start_s) count = i + 1;
+        else break;
+      }
+      return count;
+    };
     if (activeCue !== lastCueRef.current) {
       lastCueRef.current = activeCue;
+      const countNow = countSpoken(words);
       pulseBars();
-      Animated.timing(textFade, { toValue: 0, duration: 150, useNativeDriver: true }).start(() => {
+      Animated.timing(textFade, { toValue: 0, duration: 120, useNativeDriver: true }).start(() => {
+        displayedCueRef.current = activeCue;
+        spokenWordCountRef.current = countNow;
         setOnScreenText(activeCue);
-        Animated.timing(textFade, { toValue: 1, duration: 250, useNativeDriver: true }).start();
+        setCaptionWords(words);
+        setSpokenWordCount(countNow);
+        Animated.timing(textFade, { toValue: 1, duration: 180, useNativeDriver: true }).start();
       });
+    } else if (displayedCueRef.current === activeCue && words) {
+      const count = countSpoken(words);
+      if (count > spokenWordCountRef.current) {
+        spokenWordCountRef.current = count;
+        setSpokenWordCount(count);
+      }
     }
   }, [phase, hasBlocks, audioStatus.currentTime, audioStatus.isLoaded, audioFallbackElapsed, textFade, pulseBars]);
 
@@ -2606,41 +2822,179 @@ export default function LessonPlayerScreen() {
     }
   }, [phase, showPlayingChrome, hasBlocks, currentBlockProgress, legacyProgress]);
 
+  // Past halfway, refresh scores and streak in the background so the trophy
+  // screen has fresh data on frame 0. Does not complete the lesson.
+  useEffect(() => {
+    const current = lesson;
+    if (!current) return;
+    if (celebrationWarmFlightRef.current === current.id) return;
+    const n = current.content_blocks?.blocks?.length ?? 0;
+    const fraction = n > 0 ? (blockIndex + currentBlockProgress) / n : legacyProgress;
+    const inSession = phase === 'playing'
+      || phase === 'paused_background'
+      || phase === 'block_journal'
+      || phase === 'reflection';
+    if (!inSession) return;
+    const atFinishGate = phase === 'reflection' || phase === 'block_journal';
+    const pastHalf = n === 0
+      ? legacyProgress >= 0.5
+      : n <= 2
+        ? true
+        : fraction >= 0.5 || blockIndex >= Math.floor(n / 2);
+    if (!atFinishGate && !pastHalf) return;
+
+    celebrationWarmFlightRef.current = current.id;
+    const lessonId = current.id;
+    const localDate = getDeviceLocalCalendarYmd();
+    void (async () => {
+      const [progressRes, streakRes] = await Promise.all([
+        apiFetch<{
+          mindfulness_score?: number;
+          acceptance_score?: number;
+          commitment_score?: number;
+          tag_daily_counts?: Partial<Record<MacCategory, number>>;
+          completed_today_lesson_ids?: string[];
+        }>('/progress'),
+        apiFetch<{
+          current_streak?: number;
+          last_activity_date?: string | null;
+          recent_active_dates?: string[];
+        }>('/streak'),
+      ]);
+      if (lessonRef.current?.id !== lessonId) return;
+      if (!streakRes.error && streakRes.data) {
+        preStreakDateRef.current = streakRes.data.last_activity_date ?? null;
+        preStreakCountRef.current = typeof streakRes.data.current_streak === 'number'
+          ? streakRes.data.current_streak
+          : null;
+        prefetchedActiveDatesRef.current = Array.isArray(streakRes.data.recent_active_dates)
+          ? streakRes.data.recent_active_dates
+          : null;
+      }
+      const p = progressRes.data;
+      if (
+        progressRes.error ||
+        !p ||
+        typeof p.mindfulness_score !== 'number' ||
+        typeof p.acceptance_score !== 'number' ||
+        typeof p.commitment_score !== 'number'
+      ) {
+        if (celebrationWarmFlightRef.current === lessonId) celebrationWarmFlightRef.current = null;
+        return;
+      }
+      const base: MacScoreSnapshot = {
+        mindfulness: p.mindfulness_score,
+        acceptance: p.acceptance_score,
+        commitment: p.commitment_score,
+      };
+      const canPredict = p.tag_daily_counts != null && Array.isArray(p.completed_today_lesson_ids);
+      const predicted = canPredict
+        ? predictLessonGains({
+            lessonId,
+            lessonTitle: current.title,
+            categories: current.categories ?? [],
+            scores: base,
+            tagDailyCounts: p.tag_daily_counts ?? {},
+            completedTodayLessonIds: p.completed_today_lesson_ids ?? [],
+          })
+        : null;
+      const nextPreview = {
+        lessonId,
+        localDate,
+        scores: predicted?.scores ?? base,
+        deltas: predicted ? predicted.deltas : null,
+      };
+      celebrationPreviewRef.current = nextPreview;
+      if (phaseRef.current === 'done' && nextPreview.localDate === getDeviceLocalCalendarYmd()) {
+        applyCelebrationPreview(nextPreview);
+      }
+    })();
+  }, [lesson, blockIndex, currentBlockProgress, legacyProgress, phase, applyCelebrationPreview]);
+
   useEffect(() => {
     if (phase !== 'done') return;
 
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    // Pause any lingering lesson audio synchronously, then play the chime on frame 0.
+    try { playerRef.current.pause(); } catch { /* lesson audio is done */ }
+    try { ambientPlayerRef.current.pause(); } catch { /* lesson audio is done */ }
+    playBundledSfx(celebratePlayerRef.current, 0.92);
+
+    // Clean, non-overlapping haptic choreography synced to trophy -> chime peak -> ring sweep.
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    const hasPredictedGain = Boolean(
+      doneDeltasRef.current &&
+      Object.values(doneDeltasRef.current).some((d) => d.amount > 0),
+    );
+    const hapticTimers = [
+      setTimeout(() => {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }, 120),
+      ...(hasPredictedGain
+        ? [
+            setTimeout(() => {
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            }, RING_GAIN_DELAY_MS + 60),
+          ]
+        : []),
+    ];
+
+    confettiCooldownUntilRef.current = Date.now() + CONFETTI_REPLAY_COOLDOWN_MS;
+    setConfettiCoolingDown(true);
+    setConfettiKey((k) => k + 1);
+    if (confettiTimerRef.current) clearTimeout(confettiTimerRef.current);
+    confettiTimerRef.current = setTimeout(() => {
+      confettiTimerRef.current = null;
+      setConfettiCoolingDown(false);
+    }, CONFETTI_REPLAY_COOLDOWN_MS);
 
     doneAnim1.setValue(0);
     doneAnim2.setValue(0);
     doneAnim3.setValue(0);
     doneAnim4.setValue(0);
-    doneScale.setValue(0.3);
-    glowPulse.setValue(1);
+    doneScale.setValue(0.65);
+    trophyShockwave.setValue(0);
+    glowPulse.setValue(0);
 
-    Animated.stagger(80, [
-      Animated.parallel([
-        Animated.timing(doneAnim1, { toValue: 1, duration: 120, useNativeDriver: true }),
-        Animated.spring(doneScale, { toValue: 1, friction: 5, tension: 80, useNativeDriver: true }),
+    const entrance = Animated.parallel([
+      Animated.timing(trophyShockwave, {
+        toValue: 1,
+        duration: 620,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.stagger(45, [
+        Animated.parallel([
+          Animated.timing(doneAnim1, { toValue: 1, duration: 140, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+          Animated.spring(doneScale, { toValue: 1, friction: 6, tension: 140, useNativeDriver: true }),
+        ]),
+        Animated.timing(doneAnim2, { toValue: 1, duration: 200, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+        Animated.timing(doneAnim3, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+        Animated.timing(doneAnim4, { toValue: 1, duration: 180, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
       ]),
-      Animated.timing(doneAnim2, { toValue: 1, duration: 200, useNativeDriver: true }),
-      Animated.timing(doneAnim3, { toValue: 1, duration: 200, useNativeDriver: true }),
-      Animated.timing(doneAnim4, { toValue: 1, duration: 200, useNativeDriver: true }),
-    ]).start();
+    ]);
+    entrance.start();
 
-    // Pulsing glow on the trophy
-    Animated.loop(
+    // Subtle breathing aura behind the trophy badge (icon stays crisp and steady).
+    const glow = Animated.loop(
       Animated.sequence([
-        Animated.timing(glowPulse, { toValue: 1.15, duration: 1200, useNativeDriver: true }),
-        Animated.timing(glowPulse, { toValue: 1, duration: 1200, useNativeDriver: true }),
+        Animated.timing(glowPulse, { toValue: 1, duration: 1800, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+        Animated.timing(glowPulse, { toValue: 0, duration: 1800, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
       ]),
-    ).start();
-  }, [phase, doneAnim1, doneAnim2, doneAnim3, doneAnim4, doneScale, glowPulse]);
+    );
+    glow.start();
+
+    return () => {
+      hapticTimers.forEach(clearTimeout);
+      entrance.stop();
+      glow.stop();
+    };
+  }, [phase, doneAnim1, doneAnim2, doneAnim3, doneAnim4, doneScale, trophyShockwave, glowPulse, playBundledSfx]);
 
   useEffect(() => {
     if (phase !== 'pack_congrats') return;
 
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    playBundledSfx(celebratePlayerRef.current, 0.92);
 
     packCongratsHero.setValue(0);
     packCongratsHeroScale.setValue(0.4);
@@ -2694,43 +3048,50 @@ export default function LessonPlayerScreen() {
     packCongratsCopy,
     packCongratsMac,
     packCongratsBtn,
+    playBundledSfx,
   ]);
 
   useEffect(() => {
     if (phase !== 'streak') return;
 
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-
     streakAnim1.setValue(0);
     streakAnim2.setValue(0);
-    streakScale.setValue(0);
+    streakScale.setValue(0.55);
 
-    Animated.sequence([
-      Animated.delay(100),
+    const flameTimer = setTimeout(() => {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      playBundledSfx(streakPlayerRef.current, 0.88);
+    }, 80);
+    const lockTimer = setTimeout(() => {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    }, 240);
+
+    const entrance = Animated.sequence([
+      Animated.delay(70),
       Animated.parallel([
-        Animated.timing(streakAnim1, { toValue: 1, duration: 250, useNativeDriver: true }),
-        Animated.spring(streakScale, { toValue: 1, friction: 4, tension: 120, useNativeDriver: true }),
+        Animated.timing(streakAnim1, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+        Animated.spring(streakScale, { toValue: 1, friction: 6, tension: 130, useNativeDriver: true }),
       ]),
-      Animated.delay(200),
-      Animated.timing(streakAnim2, { toValue: 1, duration: 400, useNativeDriver: true }),
-    ]).start();
-  }, [phase, streakAnim1, streakAnim2, streakScale]);
+      Animated.delay(140),
+      Animated.timing(streakAnim2, { toValue: 1, duration: 300, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+    ]);
+    entrance.start();
 
-  // Offer only to users with no daily reminder yet who haven't answered the
-  // reminders ask (shared with Home). Local reads only, so it shows instantly.
+    return () => {
+      clearTimeout(flameTimer);
+      clearTimeout(lockTimer);
+      entrance.stop();
+    };
+  }, [phase, streakAnim1, streakAnim2, streakScale, playBundledSfx]);
+
+  // Offer until they pick a time. Dismissing the home prompt does not hide this.
   useEffect(() => {
     if (phase !== 'streak') return;
     let cancelled = false;
     void (async () => {
       try {
-        const { data: sessionData } = await supabase.auth.getSession();
-        const userId = sessionData.session?.user?.id;
-        if (!userId) return;
-        const [asked, schedule] = await Promise.all([
-          AsyncStorage.getItem(pushPromptShownKey(userId)),
-          loadWorkoutSchedule(),
-        ]);
-        if (cancelled || asked || schedule) return;
+        const schedule = await loadWorkoutSchedule();
+        if (cancelled || schedule) return;
         setReminderOffer('offer');
       } catch {
         // Optional offer; never block the streak screen.
@@ -2760,9 +3121,6 @@ export default function LessonPlayerScreen() {
         const userId = sessionData.session?.user?.id;
         if (userId) await AsyncStorage.setItem(pushPromptShownKey(userId), 'true');
       } catch { /* the reminder itself is already scheduled */ }
-      // Same rule as Home's Schedule: skip the server evening nudge's hour so
-      // the two reminders never land together. Fire-and-forget.
-      if (hour !== SERVER_EVENING_NUDGE_HOUR) void registerForPushNotifications();
       trackPushRemindersEnabled({ source: 'streak_screen' });
       setReminderTimeLabel(formatReminderTime(hour, minute));
       setReminderOffer('on');
@@ -3108,7 +3466,16 @@ export default function LessonPlayerScreen() {
         {showPlayingChrome && lesson && hasBlocks && isVoiceoverBlock && (
           <View style={styles.centered}>
             <Animated.Text style={[styles.blockText, { opacity: textFade }]}>
-              {onScreenText}
+              {captionWords && captionWords.length > 0
+                ? captionWords.map((word, i) => (
+                    <Text
+                      key={`${word.start_s}-${i}`}
+                      style={i < spokenWordCount ? styles.captionWordOn : styles.captionWordOff}
+                    >
+                      {i === 0 ? word.text : ` ${word.text}`}
+                    </Text>
+                  ))
+                : onScreenText}
             </Animated.Text>
             {audioBars}
             <View style={styles.progressBarTrack}>
@@ -4314,13 +4681,70 @@ export default function LessonPlayerScreen() {
 
         {phase === 'done' && lesson && (
           <View style={styles.centered}>
-            <Animated.View style={{ opacity: doneAnim1, transform: [{ scale: doneScale }] }}>
-              <Animated.View style={[styles.trophyGlow, { transform: [{ scale: glowPulse }] }]}>
-                <Ionicons name="trophy" size={72} color={colors.accentLight} />
-              </Animated.View>
-            </Animated.View>
+            <ConfettiBurst burstKey={confettiKey} colors={CONFETTI_COLORS} count={48} />
 
-            <Animated.View style={{ opacity: doneAnim2, alignItems: 'center' as const }}>
+            <View style={styles.trophyStage}>
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.trophyShockwaveRing,
+                  {
+                    opacity: trophyShockwave.interpolate({
+                      inputRange: [0, 0.2, 1],
+                      outputRange: [0, 0.55, 0],
+                    }),
+                    transform: [
+                      {
+                        scale: trophyShockwave.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [0.82, 1.58],
+                        }),
+                      },
+                    ],
+                  },
+                ]}
+              />
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.trophyHaloRing,
+                  {
+                    opacity: glowPulse.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.28, 0.65],
+                    }),
+                    transform: [
+                      {
+                        scale: glowPulse.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [1, 1.1],
+                        }),
+                      },
+                    ],
+                  },
+                ]}
+              />
+              <Animated.View style={{ opacity: doneAnim1, transform: [{ scale: doneScale }] }}>
+                <View style={styles.trophyGlow}>
+                  <Ionicons name="trophy" size={74} color={colors.accentLight} />
+                </View>
+              </Animated.View>
+            </View>
+
+            <Animated.View
+              style={{
+                opacity: doneAnim2,
+                alignItems: 'center' as const,
+                transform: [
+                  {
+                    translateY: doneAnim2.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [12, 0],
+                    }),
+                  },
+                ],
+              }}
+            >
               <Text style={styles.doneTitle}>Workout Complete</Text>
               <Text style={styles.doneSub}>{lesson.title}</Text>
               {lesson.program_id &&
@@ -4338,8 +4762,24 @@ export default function LessonPlayerScreen() {
               )}
             </Animated.View>
 
+            <View style={styles.doneRingsSlot}>
             {doneScores ? (
-              <Animated.View style={[styles.doneRingsRow, { opacity: doneAnim3 }]}>
+              <Animated.View
+                style={[
+                  styles.doneRingsRow,
+                  {
+                    opacity: doneAnim3,
+                    transform: [
+                      {
+                        translateY: doneAnim3.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [12, 0],
+                        }),
+                      },
+                    ],
+                  },
+                ]}
+              >
                 {MAC_ORDER.map((cat) => {
                   const delta = doneDeltas?.[cat];
                   const after = doneScores[cat];
@@ -4347,6 +4787,8 @@ export default function LessonPlayerScreen() {
                   return (
                     <ProgressRing
                       key={cat}
+                      size={80}
+                      strokeWidth={6}
                       percentage={Math.max(0, base)}
                       label={cat.charAt(0).toUpperCase() + cat.slice(1)}
                       delta={delta && delta.amount > 0 ? delta : null}
@@ -4357,7 +4799,22 @@ export default function LessonPlayerScreen() {
                 })}
               </Animated.View>
             ) : doneDeltas && Object.keys(doneDeltas).length > 0 && (
-              <Animated.View style={[styles.doneDeltaRow, { opacity: doneAnim3 }]}>
+              <Animated.View
+                style={[
+                  styles.doneDeltaRow,
+                  {
+                    opacity: doneAnim3,
+                    transform: [
+                      {
+                        translateY: doneAnim3.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [12, 0],
+                        }),
+                      },
+                    ],
+                  },
+                ]}
+              >
                 {Object.entries(doneDeltas).map(([cat, d]) => (
                   <View key={cat} style={styles.doneDeltaBadge}>
                     <View
@@ -4378,32 +4835,43 @@ export default function LessonPlayerScreen() {
                 ))}
               </Animated.View>
             )}
+            </View>
 
-            <Animated.View style={{ opacity: doneAnim4, marginTop: spacing.sm }}>
+            <Animated.View
+              style={{
+                opacity: doneAnim4,
+                marginTop: spacing.sm,
+                transform: [
+                  {
+                    translateY: doneAnim4.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [10, 0],
+                    }),
+                  },
+                ],
+              }}
+            >
               <TouchableOpacity
-                style={[styles.primaryBtn, !completionSaved && styles.primaryBtnDisabled]}
-                onPress={continueFromTrophy}
-                disabled={!completionSaved}
+                style={[styles.primaryBtn, continueLocked && { opacity: 0.7 }]}
+                onPress={() => void continueFromTrophy()}
+                disabled={continueLocked}
               >
-                <Text style={styles.primaryBtnText}>{completionSaved ? 'Continue' : 'Saving…'}</Text>
+                <Text style={styles.primaryBtnText}>Continue</Text>
               </TouchableOpacity>
-              {completionSaved ? (
-                <TouchableOpacity
-                  style={[styles.confettiReplayBtn, confettiCoolingDown && { opacity: 0.2 }]}
-                  onPress={() => {
-                    if (fireConfetti()) {
-                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                    }
-                  }}
-                  disabled={confettiCoolingDown}
-                  hitSlop={10}
-                  accessibilityLabel="Throw confetti again"
-                >
-                  <MaterialCommunityIcons name="party-popper" size={20} color={colors.textMuted} />
-                </TouchableOpacity>
-              ) : null}
+              <TouchableOpacity
+                style={[styles.confettiReplayBtn, confettiCoolingDown && { opacity: 0.2 }]}
+                onPress={() => {
+                  if (!fireConfetti()) return;
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  playBundledSfx(confettiPopPlayerRef.current, 0.8);
+                }}
+                disabled={confettiCoolingDown}
+                hitSlop={10}
+                accessibilityLabel="Throw confetti again"
+              >
+                <MaterialCommunityIcons name="party-popper" size={22} color={colors.textMuted} />
+              </TouchableOpacity>
             </Animated.View>
-            <ConfettiBurst burstKey={confettiKey} colors={CONFETTI_COLORS} />
           </View>
         )}
 
@@ -4554,7 +5022,7 @@ export default function LessonPlayerScreen() {
                     <View style={[styles.reminderSheet, { paddingBottom: 36 + insets.bottom }]}>
                       <Text style={styles.reminderTitle}>When should we remind you?</Text>
                       <Text style={styles.reminderBody}>
-                        Pick a time and we{"'"}ll nudge you each day to keep your streak going.
+                        Pick a time and we{"'"}ll remind you about that day{"'"}s session.
                       </Text>
                       <View style={styles.reminderPickerWrap}>
                         <DateTimePicker
@@ -5015,6 +5483,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     marginBottom: spacing.xl,
   },
+  // Upcoming words stay readable. Spoken words come up to full white.
+  captionWordOn: {
+    color: colors.textPrimary,
+  },
+  captionWordOff: {
+    color: 'rgba(242, 242, 247, 0.40)',
+  },
   exerciseStepDots: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -5228,10 +5703,16 @@ const styles = StyleSheet.create({
     padding: 8,
     opacity: 0.45,
   },
+  doneRingsSlot: {
+    minHeight: 126,
+    width: '100%' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
   doneRingsRow: {
     flexDirection: 'row' as const,
     justifyContent: 'center' as const,
-    gap: 28,
+    gap: 16,
     marginBottom: spacing.lg,
   },
   journalSaveNotice: {
@@ -5242,15 +5723,36 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
     paddingHorizontal: spacing.lg,
   },
-  trophyGlow: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: 'rgba(139, 92, 246, 0.08)',
+  trophyStage: {
+    width: 140,
+    height: 140,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
-    borderWidth: 1,
-    borderColor: 'rgba(167, 139, 250, 0.15)',
+  },
+  trophyShockwaveRing: {
+    position: 'absolute' as const,
+    width: 132,
+    height: 132,
+    borderRadius: 66,
+    borderWidth: 2,
+    borderColor: colors.accentLight,
+  },
+  trophyHaloRing: {
+    position: 'absolute' as const,
+    width: 144,
+    height: 144,
+    borderRadius: 72,
+    backgroundColor: 'rgba(155, 130, 212, 0.10)',
+  },
+  trophyGlow: {
+    width: 132,
+    height: 132,
+    borderRadius: 66,
+    backgroundColor: 'rgba(139, 92, 246, 0.12)',
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    borderWidth: 1.5,
+    borderColor: 'rgba(167, 139, 250, 0.28)',
   },
   packCongratsRingWrap: {
     width: 168,

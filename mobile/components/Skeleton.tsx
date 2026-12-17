@@ -1,7 +1,7 @@
 // UX-PERF: skeleton loader — shared pulse component + screen-specific skeletons.
 // To revert: delete this file, replace *Skeleton imports with ActivityIndicator.
-import { useEffect, useRef } from 'react';
-import { Animated, StyleSheet, View, type ViewStyle } from 'react-native';
+import { useEffect } from 'react';
+import { Animated, StyleSheet, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { colors, spacing } from '@/lib/theme';
 
 type SkeletonProps = {
@@ -11,19 +11,43 @@ type SkeletonProps = {
   style?: ViewStyle;
 };
 
-export function Skeleton({ width = '100%', height = 16, borderRadius = 8, style }: SkeletonProps) {
-  const opacity = useRef(new Animated.Value(0.35)).current;
+// One native pulse for every bone on screen so they stay in sync and don't
+// each run their own animation.
+const boneOpacity = new Animated.Value(0.35);
+let boneUsers = 0;
+let boneLoop: Animated.CompositeAnimation | null = null;
 
+function acquireBonePulse() {
+  boneUsers += 1;
+  if (boneLoop) return;
+  boneLoop = Animated.loop(
+    Animated.sequence([
+      Animated.timing(boneOpacity, { toValue: 0.7, duration: 900, useNativeDriver: true }),
+      Animated.timing(boneOpacity, { toValue: 0.35, duration: 900, useNativeDriver: true }),
+    ]),
+  );
+  boneLoop.start();
+}
+
+function releaseBonePulse() {
+  boneUsers = Math.max(0, boneUsers - 1);
+  if (boneUsers > 0) return;
+  boneLoop?.stop();
+  boneLoop = null;
+  boneOpacity.setValue(0.35);
+}
+
+/** Same hero height as the Home workout card and the Programs cards. */
+function useCardHeroHeight(): number {
+  const { width } = useWindowDimensions();
+  return Math.round((width - 42) / 1.2);
+}
+
+export function Skeleton({ width = '100%', height = 16, borderRadius = 8, style }: SkeletonProps) {
   useEffect(() => {
-    const pulse = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, { toValue: 0.7, duration: 900, useNativeDriver: true }),
-        Animated.timing(opacity, { toValue: 0.35, duration: 900, useNativeDriver: true }),
-      ]),
-    );
-    pulse.start();
-    return () => pulse.stop();
-  }, [opacity]);
+    acquireBonePulse();
+    return () => releaseBonePulse();
+  }, []);
 
   return (
     <Animated.View
@@ -33,7 +57,7 @@ export function Skeleton({ width = '100%', height = 16, borderRadius = 8, style 
           height,
           borderRadius,
           backgroundColor: colors.surfaceLight,
-          opacity,
+          opacity: boneOpacity,
         },
         style,
       ]}
@@ -46,12 +70,13 @@ export function Skeleton({ width = '100%', height = 16, borderRadius = 8, style 
  * header → hero photo → title + program line → action buttons.
  */
 export function WorkoutCardSkeleton() {
+  const heroHeight = useCardHeroHeight();
   return (
     <View style={wcs.container}>
       {/* Full-bleed hero (header is overlaid on the photo in the real card) —
           negative margins match the card's top + horizontal padding */}
       <View style={wcs.heroBleed}>
-        <Skeleton width="100%" height={285} borderRadius={0} />
+        <Skeleton width="100%" height={heroHeight} borderRadius={0} />
       </View>
       <View style={wcs.metaSection}>
         <Skeleton width="65%" height={22} borderRadius={8} />
@@ -86,13 +111,14 @@ const wcs = StyleSheet.create({
 
 /** Program cards for the Programs screen — mirrors the two CTA buttons per card. */
 export function ProgramListSkeleton() {
+  const heroHeight = useCardHeroHeight();
   return (
     <View style={pls.container}>
       {[0, 1].map((i) => (
         <View key={i} style={pls.cardOuter}>
           <View style={pls.cardInner}>
             <View style={pls.heroBleed}>
-              <Skeleton width="100%" height={285} borderRadius={0} />
+              <Skeleton width="100%" height={heroHeight} borderRadius={0} />
             </View>
             <View style={pls.metaSection}>
               <Skeleton width="65%" height={22} borderRadius={8} />

@@ -68,7 +68,6 @@ export default function StreakSheet({
   if (!visible) return null;
   const active = new Set(recentActiveDates);
   const days = lastSevenDays();
-  const activeCount = days.filter((d) => active.has(d.ymd)).length;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
@@ -95,11 +94,6 @@ export default function StreakSheet({
               );
             })}
           </View>
-          {activeCount > 0 ? (
-            <Text style={styles.weekSummary}>
-              You trained {activeCount} of the last 7 days.
-            </Text>
-          ) : null}
 
           <View style={styles.statsRow}>
             <View style={styles.stat}>
@@ -205,12 +199,6 @@ const styles = StyleSheet.create({
   },
   letterToday: {
     color: colors.textPrimary,
-  },
-  weekSummary: {
-    fontSize: 14,
-    color: colors.textSecondary,
-    textAlign: 'center',
-    marginTop: spacing.md,
   },
   statsRow: {
     flexDirection: 'row',

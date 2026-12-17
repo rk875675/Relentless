@@ -1,6 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import {
-  Image,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -14,7 +13,8 @@ import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import { apiFetch } from '@/lib/api';
-import { getCached, setCached, bustCache } from '@/lib/api-cache';
+import { getCached, setCached, bustCache, prefetchPackDetail } from '@/lib/api-cache';
+import { prefetchRemoteImages } from '@/lib/prefetch-images';
 import { getDeviceLocalCalendarYmd } from '@/lib/device-calendar';
 import { ProgressRing, type ScoreDelta } from '@/components/ProgressRing';
 import { getPendingGainDeltas, clearPendingGainDeltas, type MacDeltas } from '@/lib/pending-deltas';
@@ -25,6 +25,7 @@ import { coachAvatarSource } from '@/lib/coach-photo';
 import { openCoachProfile, type PackCoach } from '@/lib/open-coach-profile';
 import { trackPackOpened } from '@/lib/core-analytics';
 import { LessonPackListSkeleton } from '@/components/Skeleton';
+import { FadeImage } from '@/components/FadeImage';
 import StreakSheet from '@/components/StreakSheet';
 import { streakFreezeIsAvailable } from '@/lib/streak-freeze';
 
@@ -117,10 +118,10 @@ function packImageSource(pack: LessonPack): ImageSourcePropType | null {
 
 type PackCardProps = {
   pack: LessonPack;
-  onPress: () => void;
+  onPress: (pack: LessonPack) => void;
 };
 
-function PackCard({ pack, onPress }: PackCardProps) {
+const PackCard = memo(function PackCard({ pack, onPress }: PackCardProps) {
   const router = useRouter();
   const image = packImageSource(pack);
   const fraction = packProgressFraction(pack);
@@ -140,12 +141,12 @@ function PackCard({ pack, onPress }: PackCardProps) {
             openCoachProfile(router, pack.coach);
             return;
           }
-          onPress();
+          onPress(pack);
         }}
       >
         <View style={styles.packImageWrap}>
           {image ? (
-            <Image source={image} style={styles.packImage} resizeMode="cover" />
+            <FadeImage source={image} style={styles.packImage} />
           ) : (
             <View style={styles.packImagePlaceholder}>
               <Ionicons name="person" size={24} color={colors.textSecondary} />
@@ -157,7 +158,7 @@ function PackCard({ pack, onPress }: PackCardProps) {
       <TouchableOpacity
         style={styles.packMain}
         activeOpacity={0.85}
-        onPress={onPress}
+        onPress={() => onPress(pack)}
         accessibilityRole="button"
         accessibilityLabel={pack.title}
       >
@@ -193,7 +194,7 @@ function PackCard({ pack, onPress }: PackCardProps) {
       </TouchableOpacity>
     </View>
   );
-}
+});
 
 function safePct(n: number | undefined): number {
   if (n == null || Number.isNaN(n)) return 0;
@@ -256,14 +257,22 @@ export default function LibraryScreen() {
       bustCache(PACKS_CACHE_KEY);
     } else {
       const cached = getCached<LessonPacksResponse>(PACKS_CACHE_KEY, PACKS_STALE_OK_MS);
-      if (cached) setPacks(sortPacks(cached.items ?? []));
+      if (cached) {
+        const items = cached.items ?? [];
+        setPacks(sortPacks(items));
+        prefetchRemoteImages(items.flatMap((pack) => [pack.cover_image, pack.coach_avatar_url]));
+        prefetchPackDetail(items.find((pack) => pack.is_active)?.id);
+      }
     }
     const { data, error: err } = await apiFetch<LessonPacksResponse>(PACKS_CACHE_KEY);
     if (err) {
       setPacksError(err);
     } else if (data) {
-      setPacks(sortPacks(data.items ?? []));
+      const items = data.items ?? [];
+      setPacks(sortPacks(items));
       setCached(PACKS_CACHE_KEY, data);
+      prefetchRemoteImages(items.flatMap((pack) => [pack.cover_image, pack.coach_avatar_url]));
+      prefetchPackDetail(items.find((pack) => pack.is_active)?.id);
     }
   }, []);
 
@@ -337,6 +346,20 @@ export default function LibraryScreen() {
       void fetchPacks();
     }, [fetchPacks]),
   );
+
+  const openPack = useCallback((pack: LessonPack) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    trackPackOpened({
+      program_id: pack.id,
+      program_title: pack.title,
+      coach_name: pack.coach_name,
+      is_active: pack.is_active ?? false,
+      started: pack.started ?? false,
+      completed: pack.completed ?? false,
+      source_screen: 'library',
+    });
+    router.push(`/pack/${pack.id}` as any);
+  }, [router]);
 
   return (
     <ScrollView
@@ -433,19 +456,7 @@ export default function LibraryScreen() {
             <PackCard
               key={pack.id}
               pack={pack}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                trackPackOpened({
-                  program_id: pack.id,
-                  program_title: pack.title,
-                  coach_name: pack.coach_name,
-                  is_active: pack.is_active ?? false,
-                  started: pack.started ?? false,
-                  completed: pack.completed ?? false,
-                  source_screen: 'library',
-                });
-                router.push(`/pack/${pack.id}` as any);
-              }}
+              onPress={openPack}
             />
           ))}
         </View>

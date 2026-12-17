@@ -3,7 +3,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   Alert,
   Animated,
-  Image,
   Keyboard,
   Modal,
   Platform,
@@ -32,11 +31,13 @@ import {
   HOME_PROGRAM_ANCHOR_HEADERS,
 } from '@/lib/device-calendar';
 import { ProgressRing, type ScoreDelta } from '@/components/ProgressRing';
+import { FadeImage } from '@/components/FadeImage';
 import { MoreProgramsSkeleton, WorkoutCardSkeleton } from '@/components/Skeleton';
 import { getPendingGainDeltas, clearPendingGainDeltas, type MacDeltas } from '@/lib/pending-deltas';
 import { markDeltaSeen, isDeltaSeen } from '@/lib/seen-deltas';
 import { colors, spacing, TAB_BAR_CLEARANCE } from '@/lib/theme';
-import { getCached, setCached, bustCache } from '@/lib/api-cache';
+import { getCached, setCached, bustCache, prefetchPackDetail } from '@/lib/api-cache';
+import { prefetchRemoteImages } from '@/lib/prefetch-images';
 import { coachAvatarSource } from '@/lib/coach-photo';
 import { scheduleScrollFooterAboveKeyboard } from '@/lib/schedule-scroll-for-keyboard';
 import { maybeRequestAppStoreReview, reviewPromptMayBeOnScreen } from '@/lib/app-store-review-prompt';
@@ -48,6 +49,7 @@ import GoalDatePrompt from '@/components/GoalDatePrompt';
 import StreakSheet from '@/components/StreakSheet';
 import StreakFreezeSavedModal from '@/components/StreakFreezeSavedModal';
 import { streakFreezeIsAvailable } from '@/lib/streak-freeze';
+import { writeHomeWidget } from '@/lib/widget-snapshot';
 import {
   decideGoalPrompt,
   emptyGoalDetails,
@@ -82,6 +84,7 @@ import {
   trackPushRemindersEnabled,
   trackPushRemindersDisabled,
   trackPushPermissionDenied,
+  trackPushPromptDismissed,
   trackStreakBroken,
   trackJournalPromptCompleted,
   trackPackCtaClicked,
@@ -99,6 +102,7 @@ import {
   loadWorkoutSchedule,
   setWorkoutSchedule,
   clearWorkoutSchedule,
+  syncStoredReminderToServer,
   type WorkoutSchedule,
 } from '@/lib/workout-schedule';
 
@@ -173,10 +177,9 @@ function WodCard({
           with the header overlaid on top of the image */}
       <View style={[styles.wodHeroWrap, { width: heroWidth, height: heroHeight }]}>
         {coachPhoto ? (
-          <Image
+          <FadeImage
             source={coachPhoto}
             style={{ width: heroWidth, height: heroWidth }}
-            resizeMode="cover"
           />
         ) : (
           <View style={styles.wodHeroPlaceholder}>
@@ -274,6 +277,25 @@ function packMatchesSport(pack: RecommendedProgram, userSport: string | null): b
   const packSport = sportKey(pack.coach_sport);
   if (!user || !packSport || user === 'other') return false;
   return packSport === user || packSport.includes(user) || user.includes(packSport);
+}
+
+/** Home teaser only. The full list (Explore) still shows every pack. */
+const FEATURED_COACH_ORDER = [
+  'Grant Chiasson',
+  'Zoe Frank',
+  'James Goodall',
+  'Iaia Colella',
+] as const;
+
+function featuredPrograms(items: RecommendedProgram[]): RecommendedProgram[] {
+  const firstByCoach = new Map<string, RecommendedProgram>();
+  for (const item of items) {
+    if (!firstByCoach.has(item.coach_name)) firstByCoach.set(item.coach_name, item);
+  }
+  return FEATURED_COACH_ORDER.flatMap((name) => {
+    const row = firstByCoach.get(name);
+    return row ? [row] : [];
+  });
 }
 
 /** Next pack after finish: unfinished + closest sport, else least-recently completed. */
@@ -403,14 +425,6 @@ function safePct(n: number | undefined): number {
   if (n == null || Number.isNaN(n)) return 0;
   return Math.min(100, Math.max(0, n));
 }
-
-/**
- * The server's push-reminders Edge Function only ever sends its evening_nudge
- * reminder during this local hour (see `resolveReminderType` in
- * supabase/functions/push-reminders/index.ts). Kept in sync manually since the
- * two systems live in different deploy targets.
- */
-const SERVER_EVENING_NUDGE_HOUR = 19;
 
 /** Formats a 24h local time as e.g. "7:05 AM" for confirmation copy. */
 function formatScheduleTime(hour: number, minute: number): string {
@@ -678,14 +692,19 @@ export default function HomeScreen() {
       if (!initialLoadDone.current) setLoading(true);
     }
 
-    const [lessonRes, progressRes, streakRes, missJournalRes, freebieAckYmd] = await Promise.all([
-      apiFetch<Lesson>('/lessons/next', { headers: homeHeaders }),
-      apiFetch<Progress>('/progress', { headers: homeHeaders }),
-      apiFetch<Streak>('/streak', { headers: homeHeaders }),
+    // Miss-reflection is below the card. Don't hold the card on it.
+    const missAndAck = Promise.all([
       apiFetch<MissReflectionJournalListResponse>(MISS_REFLECTION_JOURNAL_PATH, { headers: homeHeaders }),
       currentUserId != null
         ? AsyncStorage.getItem(streakFreebieModalAckKey(currentUserId))
         : Promise.resolve(null),
+    ]);
+    void missAndAck.catch(() => {});
+
+    const [lessonRes, progressRes, streakRes] = await Promise.all([
+      apiFetch<Lesson>('/lessons/next', { headers: homeHeaders }),
+      apiFetch<Progress>('/progress', { headers: homeHeaders }),
+      apiFetch<Streak>('/streak', { headers: homeHeaders }),
     ]);
 
     // Transient ENTITLEMENT_REQUIRED must never flash the red "Active
@@ -754,8 +773,6 @@ export default function HomeScreen() {
 
     if (!streakRes.error) void checkStreakTransition(streakData.current_streak);
 
-    applyMissReflectionFromStreakAndJournal(streakData, missJournalRes, freebieAckYmd);
-
     const today = getDeviceLocalCalendarYmd();
     const gainDeltas = getPendingGainDeltas();
     if (gainDeltas) {
@@ -783,6 +800,14 @@ export default function HomeScreen() {
     initialLoadDone.current = true;
     setLoading(false);
     setRefreshing(false);
+
+    try {
+      const [missJournalRes, freebieAckYmd] = await missAndAck;
+      if (gen !== homeFetchGen.current) return;
+      applyMissReflectionFromStreakAndJournal(streakData, missJournalRes, freebieAckYmd);
+    } catch {
+      // The card is already up. A miss-reflection failure must not blank Home.
+    }
   }, [currentUserId, missJournalDismissed, checkStreakTransition]);
 
   useFocusEffect(
@@ -994,6 +1019,9 @@ export default function HomeScreen() {
     if (res.data) {
       setRecPrograms(res.data.items ?? []);
       setCached('/programs', res.data);
+      prefetchRemoteImages(
+        (res.data.items ?? []).flatMap((item) => [item.cover_image, item.coach_avatar_url]),
+      );
     } else {
       // Error: keep cached items if we had them, otherwise hide the rail.
       setRecPrograms((prev) => prev ?? []);
@@ -1006,6 +1034,9 @@ export default function HomeScreen() {
       setSuggestPool(res.data.items);
       // Same response the Library renders; warming it here makes that tab instant.
       setCached('/programs?include_active=1', res.data);
+      prefetchRemoteImages(
+        res.data.items.flatMap((item) => [item.cover_image, item.coach_avatar_url]),
+      );
     }
   }, []);
 
@@ -1016,6 +1047,8 @@ export default function HomeScreen() {
     useCallback(() => {
       const cached = getCached<{ items: RecommendedProgram[] }>('/programs');
       if (cached) setRecPrograms(cached.items ?? []);
+      const cachedAll = getCached<{ items: RecommendedProgram[] }>('/programs?include_active=1');
+      if (cachedAll?.items) setSuggestPool(cachedAll.items);
       void refreshPrograms();
       void refreshSuggestPool();
     }, [refreshPrograms, refreshSuggestPool]),
@@ -1126,11 +1159,14 @@ export default function HomeScreen() {
     };
   }, [homeFocused, currentUserId, loading, autoPromptsAllowed]);
 
-  // Warm the first lesson's detail so it opens without a network wait.
+  // Warm today's lesson (and its pack) so Start and the pack screen open
+  // without a second network wait. Signed-URL checks live in the prefetch.
   useEffect(() => {
-    if (!isFirstSession || !currentUserId || !lesson?.id) return;
+    if (!currentUserId || !lesson?.id) return;
     prefetchLessonDetail(currentUserId, lesson.id);
-  }, [isFirstSession, currentUserId, lesson?.id]);
+    prefetchPackDetail(lesson.program_id);
+    prefetchRemoteImages([lesson.coach?.avatar_url, packCoverImage]);
+  }, [currentUserId, lesson?.id, lesson?.program_id, lesson?.coach?.avatar_url, packCoverImage]);
 
   // Referral home-screen banner — derive visibility + text from referral state.
   // Re-evaluated on every tab focus so changes (new invites, claimed reward)
@@ -1207,6 +1243,7 @@ export default function HomeScreen() {
   const dismissPushPrompt = useCallback(async () => {
     if (!currentUserId) return;
     await AsyncStorage.setItem(pushPromptShownKey(currentUserId), 'true');
+    trackPushPromptDismissed({ source: 'home_prompt' });
     setShowPushPrompt(false);
   }, [currentUserId]);
 
@@ -1280,6 +1317,11 @@ export default function HomeScreen() {
     });
   }, []);
 
+  useEffect(() => {
+    if (!currentUserId) return;
+    void syncStoredReminderToServer();
+  }, [currentUserId]);
+
   const handleScheduleSession = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     // Ask for notification permission in direct response to this tap, before
@@ -1312,22 +1354,9 @@ export default function HomeScreen() {
     const res = await setWorkoutSchedule(hour, minute);
     if (res.ok) {
       setWorkoutScheduleState(res.schedule);
-      // Notification permission was already granted (gated before the picker
-      // opened) — also register the push token so the account's server-side
-      // reminder setup (push_reminders_enabled) stays consistent with this
-      // local schedule, EXCEPT when the chosen time falls inside the server's
-      // fixed evening-nudge hour (19:00–19:59, see push-reminders Edge
-      // Function) — registering there would guarantee a same-hour duplicate
-      // (the local reminder + the server's evening_nudge push). Skipping the
-      // registration in that case leaves any existing server reminder state
-      // untouched (multi_day_miss reminders keep working) while avoiding the
-      // new duplicate. Fire-and-forget: local reminder is already saved above.
-      if (hour !== SERVER_EVENING_NUDGE_HOUR) {
-        void registerForPushNotifications();
-      }
       Alert.alert(
         'Reminder set',
-        `We'll remind you to do your workout at ${formatScheduleTime(hour, minute)} every day.`,
+        `We'll remind you at ${formatScheduleTime(hour, minute)} each day, and stay quiet once you've done the session.`,
       );
     } else if (res.reason === 'permission_denied') {
       Alert.alert(
@@ -1348,7 +1377,7 @@ export default function HomeScreen() {
     // push_reminders_enabled. Keeps the Profile toggle cache in sync so it
     // doesn't render stale "on" before its next DB read.
     if (!currentUserId) return;
-    const err = await disablePushReminders(currentUserId);
+    const err = await disablePushReminders(currentUserId, { clearTime: true });
     if (!err) {
       await AsyncStorage.setItem(`relentless:push_reminders_enabled:${currentUserId}`, 'false');
       trackPushRemindersDisabled({ source: 'home_schedule_cleared' });
@@ -1356,6 +1385,46 @@ export default function HomeScreen() {
   };
 
   const streakIsReset = showMissReflection && !missJournalDismissed && streak?.current_streak === 0;
+
+  useEffect(() => {
+    if (loading) return;
+    if (progressLoadError || streakLoadError || error) return;
+    const packLesson =
+      lesson != null &&
+      lesson.lesson_type !== 'library' &&
+      lesson.lesson_type !== 'library_long' &&
+      typeof lesson.program_day === 'number';
+    const knownTotal =
+      typeof lesson?.program_total_days === 'number' && lesson.program_total_days > 0
+        ? lesson.program_total_days
+        : null;
+    writeHomeWidget({
+      packTitle: lesson?.program_title?.trim() || '30-Day Sprint',
+      programDay: packLesson || programComplete ? (lesson?.program_day ?? null) : null,
+      programTotal: packLesson || programComplete ? (knownTotal ?? 30) : null,
+      lessonTitle: packLesson && !programComplete ? lesson.title : '',
+      completedToday: dailyWorkoutDone,
+      programComplete,
+      streak: streak?.current_streak ?? 0,
+      streakLost: streakIsReset,
+      mind: progress?.mindfulness_score ?? 0,
+      accept: progress?.acceptance_score ?? 0,
+      commit: progress?.commitment_score ?? 0,
+      goalDays: getDaysUntil(competitionDate),
+    });
+  }, [
+    loading,
+    lesson,
+    progress,
+    streak,
+    dailyWorkoutDone,
+    programComplete,
+    streakIsReset,
+    competitionDate,
+    progressLoadError,
+    streakLoadError,
+    error,
+  ]);
 
   return (
     <View style={styles.screen}>
@@ -1606,13 +1675,12 @@ export default function HomeScreen() {
               <View style={styles.wodTapArea}>
                 <View style={[styles.wodHeroWrap, { width: packHeroWidth, height: packHeroHeight }]}>
                   {suggestedHeroPhoto || packCoverImage || coachPhotoSource(lesson.coach) ? (
-                    <Image
+                    <FadeImage
                       source={
                         suggestedHeroPhoto
                         ?? (packCoverImage ? { uri: packCoverImage } : coachPhotoSource(lesson.coach)!)
                       }
                       style={{ width: packHeroWidth, height: packHeroWidth }}
-                      resizeMode="cover"
                     />
                   ) : (
                     <View style={styles.wodHeroPlaceholder}>
@@ -1811,12 +1879,18 @@ export default function HomeScreen() {
       </View>
       )}
 
-      {/* Featured programs — tap a row (or "Explore the full library") to browse programs */}
-      {recPrograms === null && !isFirstSession && <MoreProgramsSkeleton />}
-      {recPrograms !== null && recPrograms.length > 0 && !isFirstSession && (
+      {/* Featured programs — four coaches, in this order. Everyone else is on Explore. */}
+      {(() => {
+        const featuredSource = suggestPool.length > 0 ? suggestPool : (recPrograms ?? []);
+        const featuredRows = featuredPrograms(featuredSource);
+        const featuredLoading = recPrograms === null && suggestPool.length === 0;
+        if (isFirstSession) return null;
+        if (featuredLoading) return <MoreProgramsSkeleton />;
+        if (featuredRows.length === 0) return null;
+        return (
         <View style={styles.moreProgramsCard}>
           <Text style={styles.moreProgramsHeader}>Featured programs:</Text>
-          {recPrograms.map((p) => (
+          {featuredRows.map((p) => (
             <TouchableOpacity
               key={p.id}
               style={styles.programRow}
@@ -1825,10 +1899,9 @@ export default function HomeScreen() {
             >
               <View style={styles.programRowAvatar}>
                 {coachAvatarSource(p.coach_avatar_url, p.coach_name) ? (
-                  <Image
+                  <FadeImage
                     source={coachAvatarSource(p.coach_avatar_url, p.coach_name)!}
                     style={styles.programRowAvatarImg}
-                    resizeMode="cover"
                   />
                 ) : (
                   <View style={styles.programRowAvatarPlaceholder}>
@@ -1854,7 +1927,8 @@ export default function HomeScreen() {
             <Text style={styles.exploreLibraryBtnText}>Explore the full library</Text>
           </TouchableOpacity>
         </View>
-      )}
+        );
+      })()}
 
       {/* Vaulted dev demo — set SHOW_DEMO_ALL_BLOCKS_LESSON in dev-vault.ts to re-enable. */}
       {SHOW_DEMO_ALL_BLOCKS_LESSON && (isDevAccount || __DEV__) && (
@@ -1881,9 +1955,9 @@ export default function HomeScreen() {
           <View style={styles.pushPromptIconWrap}>
             <Ionicons name="notifications-outline" size={36} color={colors.accent} />
           </View>
-          <Text style={styles.pushPromptTitle}>Daily workout reminders</Text>
+          <Text style={styles.pushPromptTitle}>Daily session reminders</Text>
           <Text style={styles.pushPromptBody}>
-            Get a reminder each evening so you never miss a day. We only send one per day, only when you haven{"'"}t trained yet.
+            We{"'"}ll remind you about each day{"'"}s session, and stay quiet once you{"'"}ve done it. You can pick the time after a workout.
           </Text>
           <TouchableOpacity
             style={[styles.pushPromptPrimaryBtn, pushPromptBusy && { opacity: 0.6 }]}

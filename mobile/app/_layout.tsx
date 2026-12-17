@@ -5,7 +5,9 @@ import * as Linking from 'expo-linking';
 import { useEffect, useRef, useState } from 'react';
 import { Animated, LogBox, View } from 'react-native';
 import { AnalyticsScreenTracker } from '@/components/AnalyticsScreenTracker';
+import { PushNotificationOpen } from '@/components/PushNotificationOpen';
 import { AppIntro } from '@/components/AppIntro';
+import { AskToBuyScreen } from '@/components/AskToBuyPreview';
 import { EntitlementAutoRestore } from '@/components/EntitlementAutoRestore';
 import { HeaderBackButton } from '@/components/HeaderBackButton';
 import { PostHogIdentitySync } from '@/components/PostHogIdentitySync';
@@ -22,6 +24,7 @@ import { pendingSignupResumeForPurchase } from '@/lib/pending-paywall-resume';
 import { prefetchHomeData } from '@/lib/api-cache';
 import { markAppReady } from '@/lib/app-intro';
 import { initMetaOnce } from '@/lib/meta-events';
+import { clearWidgetSnapshot, writeLapsedWidget } from '@/lib/widget-snapshot';
 
 export { ErrorBoundary } from '@/components/AppErrorBoundary';
 
@@ -57,6 +60,18 @@ function RouteGuard() {
   const allowAuthHub =
     authEntryReason === 'signin' || authEntryReason === 'app' || authEntryReason === 'confirm';
   const splashHidden = useRef(false);
+
+  useEffect(() => {
+    if (loading) return;
+    if (!session) {
+      clearWidgetSnapshot();
+      return;
+    }
+    if (!profileLoaded) return;
+    if (onboardingComplete && !hasPremiumAccess && !isOptimisticGrant) {
+      writeLapsedWidget();
+    }
+  }, [loading, profileLoaded, session, onboardingComplete, hasPremiumAccess, isOptimisticGrant]);
   const initialLoadDone = useRef(false);
   const progressChecked = useRef(false);
   // Last credential each link handler navigated for. Per-credential, not a
@@ -336,6 +351,7 @@ function RouteGuard() {
         style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#1A1A1B', zIndex: 999, opacity: fadeAnim }}
       />
     )}
+    <PushNotificationOpen />
     <Stack key={navPhase} screenOptions={{ headerShown: false, animation: 'fade' }}>
       <Stack.Screen name="index" />
       <Stack.Screen name="(onboarding)" options={{ gestureEnabled: false }} />
@@ -478,6 +494,7 @@ export default function RootLayout() {
               <AnalyticsScreenTracker />
               <RouteGuard />
               <AppIntro />
+              <AskToBuyScreen />
             </View>
           </SuperwallRoot>
         </AuthProvider>

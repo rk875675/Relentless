@@ -18,6 +18,11 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       },
+      "entitlements": {
+        "com.apple.security.application-groups": [
+          "group.com.relentlessmentaltoughness.relentless"
+        ]
+      },
       "privacyManifests": {
         "NSPrivacyAccessedAPITypes": [
           {
@@ -97,10 +102,11 @@
           "iosDisplayNotificationBanner": true,
           "iosDisplayNotificationSound": true,
           "infoPlist": {
-            "NSUserNotificationUsageDescription": "Relentless sends one evening reminder on days you haven't completed your workout."
+            "NSUserNotificationUsageDescription": "Relentless reminds you about each day's session and stays quiet once you've done it."
           }
         }
       ],
+      "@bacons/apple-targets",
       "./plugins/withOpenIapAlreadyOwnedFix.js"
     ],
     "experiments": {

@@ -41,7 +41,7 @@ Deno.serve(async (req) => {
   // RPC applies decay atomically before scoring, so the persisted row stays
   // correct without a write-on-read race. The program-start anchor write is
   // independent of these reads, so it runs alongside them.
-  const [{ data: progressRow }, { count: totalCompletions }] = await Promise.all([
+  const [{ data: progressRow }, { count: totalCompletions }, , completionPreview] = await Promise.all([
     supabase
       .from("user_progress")
       .select("mindfulness_score, acceptance_score, commitment_score, last_decay_applied_local_date, updated_at")
@@ -52,6 +52,9 @@ Deno.serve(async (req) => {
       .select("id", { count: "exact", head: true })
       .eq("user_id", auth.userId),
     ensureProgramStartIfHome(supabase, auth.userId, localYmd, anchor),
+    // Read-only counts so the lesson screen can paint the gain rings before
+    // POST /complete. complete_lesson remains the source of truth.
+    loadCompletionPreview(supabase, auth.userId, localYmd),
   ]);
 
   let scores: MacScores = {
@@ -77,7 +80,54 @@ Deno.serve(async (req) => {
       updated_at: progressRow?.updated_at ?? null,
       total_completions: totalCompletions ?? 0,
       deltas,
+      ...(completionPreview ?? {}),
     },
     requestId,
   );
 });
+
+/**
+ * Today's per-tag completion counts and lesson ids, before the lesson the
+ * user is currently in. Null when the read fails — callers omit the fields
+ * and the client waits for /complete instead of guessing.
+ */
+async function loadCompletionPreview(
+  supabase: ReturnType<typeof createServiceClient>,
+  userId: string,
+  localYmd: string,
+): Promise<{
+  tag_daily_counts: { mindfulness: number; acceptance: number; commitment: number };
+  completed_today_lesson_ids: string[];
+} | null> {
+  const counts = { mindfulness: 0, acceptance: 0, commitment: 0 };
+  const { data: todayRows, error: todayErr } = await supabase
+    .from("user_lesson_completions")
+    .select("lesson_id")
+    .eq("user_id", userId)
+    .eq("completion_local_date", localYmd);
+  if (todayErr || !todayRows) return null;
+
+  const ids = (todayRows as Array<{ lesson_id: string }>)
+    .map((row) => row.lesson_id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  if (ids.length === 0) {
+    return { tag_daily_counts: counts, completed_today_lesson_ids: [] };
+  }
+
+  const { data: cats, error: catErr } = await supabase
+    .from("lesson_categories")
+    .select("category")
+    .in("lesson_id", ids);
+  if (catErr || !cats) return null;
+
+  for (const row of cats as Array<{ category: string }>) {
+    if (
+      row.category === "mindfulness" ||
+      row.category === "acceptance" ||
+      row.category === "commitment"
+    ) {
+      counts[row.category] += 1;
+    }
+  }
+  return { tag_daily_counts: counts, completed_today_lesson_ids: ids };
+}

@@ -6,33 +6,24 @@ import {
   errorResponse,
   successResponse,
 } from "../_shared/response.ts";
+import { capturePostHogBatch } from "../_shared/posthog.ts";
 import {
-  calendarDaysBetween,
-  legacyReminderBody,
-  resolveTrialReminder,
-  trialCompletedToday,
-  type ReminderType,
-  type TrialLessonProgress,
+  resolveMainHour,
+  resolveReminderCopy,
+  slotForHour,
+  type ReminderSlot,
 } from "./copy.ts";
-
-// ── Body schema ──────────────────────────────────────────────────────────────
 
 const RunBodySchema = z.object({
   dryRun: z.boolean().optional().default(false),
   /**
-   * Max notifications actually SENT per run (safety cap against a runaway
-   * batch / function timeout). Candidate scanning is always exhaustive — every
-   * trial/active entitlement row is considered, in stable user_id order — so
-   * unlike the previous `limit * 3` row scan, growth can no longer silently
-   * push opted-in users out of the candidate set. When the cap is hit the run
-   * reports `capped: true` (response + cron_run_log).
+   * Max notifications actually SENT per run. The default matches the hard max
+   * so an 8am cohort is not cut off at 100. Candidate scanning stays exhaustive.
    */
-  limit: z.number().int().min(1).max(500).optional().default(100),
-  /** When true, is_dev accounts are included (useful for manual QA sends). */
+  limit: z.number().int().min(1).max(500).optional().default(500),
   includeDevUsers: z.boolean().optional().default(false),
 }).strict();
 
-// Page size for the entitlements keyset scan and for chunked .in() lookups.
 const SCAN_PAGE_SIZE = 1000;
 const IN_CHUNK_SIZE = 500;
 
@@ -42,7 +33,6 @@ function chunk<T>(arr: T[], size: number): T[][] {
   return out;
 }
 
-/** Best-effort run log (cron_run_log). Never throws — observability must not break the run. */
 async function logRun(
   supabase: ReturnType<typeof createServiceClient>,
   requestId: string,
@@ -66,35 +56,49 @@ async function logRun(
   }
 }
 
-// ── Types ────────────────────────────────────────────────────────────────────
-
 type RawCandidate = {
   user_id: string;
   expo_push_token: string;
   timezone: string;
-  push_reminders_enabled: boolean;
-  onboarding_completed: boolean;
   is_dev: boolean;
-  last_wod_completion_local_date: string | null;
   entitlement_status: string;
   entitlement_expires_at: string | null;
-  last_activity_date: string | null;
 };
 
-type ResolvedCandidate = {
-  userId: string;
-  expoPushToken: string;
-  reminderType: ReminderType;
-  localDate: string;
-  days: number; // 0 for evening_nudge, >=2 for multi_day_miss
+type ReminderContext = {
+  programTitle: string | null;
+  programDay: number | null;
+  lessonId: string | null;
+  currentStreak: number;
+  lastActivityDate: string | null;
+  freezeUsedOn: string | null;
+  lastCompletedAt: string | null;
+  lessonCount: number;
+  wodCompletedOn: string | null;
+  reminderHour: number | null;
+  lastMainKey: string | null;
+  lastLastChanceKey: string | null;
 };
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+const Ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
-/**
- * Returns the user's local calendar date (YYYY-MM-DD) and local hour (0-23)
- * using the stored IANA timezone. Falls back to UTC on invalid timezone.
- */
+const ContextRowSchema = z.object({
+  user_id: z.string().uuid(),
+  program_title: z.string().nullable(),
+  program_day: z.number().int().nullable(),
+  lesson_id: z.string().uuid().nullable(),
+  current_streak: z.number().int(),
+  last_activity_date: Ymd.nullable(),
+  freeze_used_on: Ymd.nullable(),
+  last_completed_at: z.string().nullable(),
+  lesson_count: z.number().int().nonnegative(),
+  wod_completed_on: Ymd.nullable(),
+  reminder_hour: z.number().int().nullable(),
+  reminder_minute: z.number().int().nullable(),
+  last_main_key: z.string().nullable(),
+  last_last_chance_key: z.string().nullable(),
+}).strict();
+
 function getUserLocalDateTime(timezone: string): { localDate: string; localHour: number } {
   const now = new Date();
   try {
@@ -104,15 +108,14 @@ function getUserLocalDateTime(timezone: string): { localDate: string; localHour:
       month: "2-digit",
       day: "2-digit",
     }).format(now);
-
     const localHourStr = new Intl.DateTimeFormat("en-US", {
       timeZone: timezone,
       hour: "numeric",
       hour12: false,
     }).format(now);
-
-    const localHour = parseInt(localHourStr, 10);
-    return { localDate: localDateStr, localHour: isNaN(localHour) ? now.getUTCHours() : localHour };
+    const parsed = parseInt(localHourStr, 10);
+    const localHour = Number.isNaN(parsed) ? now.getUTCHours() : (parsed === 24 ? 0 : parsed);
+    return { localDate: localDateStr, localHour };
   } catch {
     const y = now.getUTCFullYear();
     const m = String(now.getUTCMonth() + 1).padStart(2, "0");
@@ -121,131 +124,55 @@ function getUserLocalDateTime(timezone: string): { localDate: string; localHour:
   }
 }
 
-/**
- * Mirrors requireEntitlement() in _shared/entitlement.ts.
- * Returns true only for trial/active that haven't expired.
- */
 function isEntitlementValid(status: string, expiresAt: string | null): boolean {
   if (status !== "trial" && status !== "active") return false;
   if (expiresAt && new Date(expiresAt) < new Date()) return false;
   return true;
 }
 
-/**
- * Paid subscribers, and trial users with 3+ lessons who have not completed
- * one today. Also the fallback when trial progress cannot be loaded.
- * Priority: multi_day_miss > evening_nudge.
- * Returns null if neither applies (outside 7pm, or already completed today).
- */
-function resolveReminderType(
-  candidate: RawCandidate,
-  localDate: string,
-  localHour: number,
-): { type: "evening_nudge" | "multi_day_miss"; days: number } | null {
-  // Must be in the 19:00–19:59 evening window
-  if (localHour !== 19) return null;
-
-  // multi_day_miss: last_activity_date is non-null and ≥2 calendar days ago
-  if (candidate.last_activity_date) {
-    const days = calendarDaysBetween(candidate.last_activity_date, localDate);
-    if (days >= 2) {
-      return { type: "multi_day_miss", days };
-    }
-  }
-
-  // evening_nudge: no lesson of any type completed today.
-  // last_activity_date is set by complete_lesson for every new completion
-  // (active-pack day, other packs, library). last_wod is the narrower
-  // current-day-pack flag and is kept as a fallback.
-  const completedAnyLessonToday =
-    candidate.last_activity_date === localDate ||
-    candidate.last_wod_completion_local_date === localDate;
-  if (!completedAnyLessonToday) {
-    return { type: "evening_nudge", days: 0 };
-  }
-
-  return null;
-}
-
-const TrialProgressRowSchema = z.object({
-  user_id: z.string().uuid(),
-  lesson_count: z.number().int().nonnegative(),
-  last_local_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
-  nudged_before: z.boolean(),
-}).strict();
-
-/** Trial users in the 7pm window. Progress is loaded only for this set. */
-function trialUsersInEveningWindow(
-  candidates: RawCandidate[],
-  includeDevUsers: boolean,
-): string[] {
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const candidate of candidates) {
-    if (candidate.entitlement_status !== "trial") continue;
-    if (candidate.is_dev && !includeDevUsers) continue;
-    if (!isEntitlementValid(candidate.entitlement_status, candidate.entitlement_expires_at)) continue;
-    if (getUserLocalDateTime(candidate.timezone).localHour !== 19) continue;
-    if (seen.has(candidate.user_id)) continue;
-    seen.add(candidate.user_id);
-    ids.push(candidate.user_id);
-  }
-  return ids;
-}
-
-/**
- * Aggregated lesson counts for the trial copy. Returns null when the count
- * cannot be trusted — callers then keep the legacy reminder instead of
- * guessing "first workout".
- */
-async function loadTrialProgress(
+async function loadContext(
   supabase: ReturnType<typeof createServiceClient>,
   userIds: string[],
   requestId: string,
-): Promise<Map<string, TrialLessonProgress> | null> {
-  const map = new Map<string, TrialLessonProgress>();
+): Promise<Map<string, ReminderContext> | null> {
+  const map = new Map<string, ReminderContext>();
   if (userIds.length === 0) return map;
-
   for (const ids of chunk(userIds, IN_CHUNK_SIZE)) {
-    const { data, error } = await supabase.rpc("push_reminder_trial_progress", {
-      p_user_ids: ids,
-    });
+    const { data, error } = await supabase.rpc("push_reminder_context", { p_user_ids: ids });
     if (error || data == null) {
-      console.error("[push-reminders] trial progress query failed", {
+      console.error("[push-reminders] context query failed", {
         requestId,
         message: error?.message ?? "empty response",
       });
       return null;
     }
-
-    const parsed = z.array(TrialProgressRowSchema).safeParse(data);
+    const parsed = z.array(ContextRowSchema).safeParse(data);
     if (!parsed.success) {
-      console.error("[push-reminders] trial progress response invalid", {
+      console.error("[push-reminders] context response invalid", {
         requestId,
         message: parsed.error.issues[0]?.message ?? "invalid",
       });
       return null;
     }
-
     for (const row of parsed.data) {
       map.set(row.user_id, {
-        count: row.lesson_count,
-        lastLocalDate: row.last_local_date,
-        nudgedBefore: row.nudged_before,
+        programTitle: row.program_title,
+        programDay: row.program_day,
+        lessonId: row.lesson_id,
+        currentStreak: row.current_streak,
+        lastActivityDate: row.last_activity_date,
+        freezeUsedOn: row.freeze_used_on,
+        lastCompletedAt: row.last_completed_at,
+        lessonCount: row.lesson_count,
+        wodCompletedOn: row.wod_completed_on,
+        reminderHour: row.reminder_hour,
+        lastMainKey: row.last_main_key,
+        lastLastChanceKey: row.last_last_chance_key,
       });
     }
-    for (const id of ids) {
-      if (!map.has(id)) {
-        console.error("[push-reminders] trial progress missing user", { requestId, userId: id });
-        return null;
-      }
-    }
   }
-
   return map;
 }
-
-// ── Expo Push API ─────────────────────────────────────────────────────────────
 
 type ExpoPushResult =
   | { ok: true }
@@ -254,8 +181,8 @@ type ExpoPushResult =
 async function sendExpoPush(
   accessToken: string,
   to: string,
-  title: string,
   body: string,
+  data: Record<string, string>,
   requestId: string,
 ): Promise<ExpoPushResult> {
   try {
@@ -266,31 +193,29 @@ async function sendExpoPush(
         "Content-Type": "application/json",
         Authorization: `Bearer ${accessToken}`,
       },
-      body: JSON.stringify({ to, title, body, sound: "default" }),
+      body: JSON.stringify({
+        to,
+        title: "Relentless",
+        body,
+        sound: "default",
+        data,
+      }),
     });
-
     const json = (await res.json().catch(() => ({}))) as {
       data?: { status?: string; details?: { error?: string }; message?: string };
     };
-
     if (!res.ok) {
-      return {
-        ok: false,
-        deviceNotRegistered: false,
-        message: `Expo API returned ${res.status}`,
-      };
+      return { ok: false, deviceNotRegistered: false, message: `Expo API returned ${res.status}` };
     }
-
-    const data = json.data;
-    if (data?.status === "error") {
-      const isUnregistered = data.details?.error === "DeviceNotRegistered";
+    const payload = json.data;
+    if (payload?.status === "error") {
+      const isUnregistered = payload.details?.error === "DeviceNotRegistered";
       return {
         ok: false,
         deviceNotRegistered: isUnregistered,
-        message: data.details?.error ?? data.message ?? "Expo push error",
+        message: payload.details?.error ?? payload.message ?? "Expo push error",
       };
     }
-
     return { ok: true };
   } catch (err) {
     console.error("[push-reminders] Expo push network error", {
@@ -305,8 +230,6 @@ async function sendExpoPush(
   }
 }
 
-// ── Main handler ─────────────────────────────────────────────────────────────
-
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -318,21 +241,18 @@ Deno.serve(async (req) => {
     return errorResponse(405, "VALIDATION_ERROR", "Method not allowed", requestId);
   }
 
-  // Gate: feature flag must be explicitly enabled
   const remindersEnabled = Deno.env.get("PUSH_REMINDERS_ENABLED");
   if (remindersEnabled !== "true") {
     console.log("[push-reminders] PUSH_REMINDERS_ENABLED is not 'true' — no-op", { requestId });
     return successResponse({ enabled: false, sent: 0 }, requestId);
   }
 
-  // Auth: x-cron-secret
   const cronSecret = Deno.env.get("PUSH_REMINDER_CRON_SECRET") ?? "";
   const providedSecret = req.headers.get("x-cron-secret") ?? "";
   if (!cronSecret || providedSecret !== cronSecret) {
     return errorResponse(401, "UNAUTHENTICATED", "Invalid cron secret", requestId);
   }
 
-  // Expo access token (required unless dryRun)
   const expoAccessToken = Deno.env.get("EXPO_ACCESS_TOKEN") ?? "";
 
   let body: unknown = {};
@@ -363,15 +283,6 @@ Deno.serve(async (req) => {
   const supabase = createServiceClient();
   const startedAt = new Date().toISOString();
 
-  // ── Query candidates ───────────────────────────────────────────────────────
-  // Flat queries instead of one complex multi-table join, since there is no
-  // direct FK from push_tokens to entitlements.
-
-  // 1. Active/trial entitlements (rough filter — expiry checked client-side).
-  // Exhaustive keyset scan in user_id order: EVERY trial/active row is
-  // considered. The previous `.limit(limit * 3)` with no ORDER BY read an
-  // arbitrary 300-row subset, which would silently drop opted-in users once
-  // the subscriber count passed it.
   const validEntMap = new Map<string, { status: string; expires_at: string | null }>();
   let lastUserId: string | null = null;
   for (;;) {
@@ -385,14 +296,10 @@ Deno.serve(async (req) => {
 
     const { data: entRows, error: entError } = await entQuery;
     if (entError) {
-      console.error("[push-reminders] Failed to query entitlements", {
-        requestId,
-        message: entError.message,
-      });
+      console.error("[push-reminders] Failed to query entitlements", { requestId, message: entError.message });
       await logRun(supabase, requestId, startedAt, false, {}, `entitlements query: ${entError.message}`);
       return errorResponse(500, "INTERNAL_ERROR", "Failed to load candidates", requestId);
     }
-
     for (const e of (entRows ?? [])) {
       if (isEntitlementValid(e.status, e.expires_at)) {
         validEntMap.set(e.user_id, { status: e.status, expires_at: e.expires_at });
@@ -408,36 +315,21 @@ Deno.serve(async (req) => {
     return successResponse(empty, requestId);
   }
 
-  const eligibleUserIds = [...validEntMap.keys()];
-
-  // 2. Profiles: onboarded + reminders enabled (chunked .in() so the query
-  // stays well-formed at any subscriber count).
-  const profileMap = new Map<string, {
-    is_dev: boolean;
-    last_wod_completion_local_date: string | null;
-  }>();
-  for (const ids of chunk(eligibleUserIds, IN_CHUNK_SIZE)) {
+  const profileMap = new Map<string, { is_dev: boolean }>();
+  for (const ids of chunk([...validEntMap.keys()], IN_CHUNK_SIZE)) {
     const { data: profileRows, error: profileError } = await supabase
       .from("profiles")
-      .select("id, push_reminders_enabled, onboarding_completed, is_dev, last_wod_completion_local_date")
+      .select("id, is_dev")
       .in("id", ids)
       .eq("push_reminders_enabled", true)
       .eq("onboarding_completed", true);
-
     if (profileError) {
-      console.error("[push-reminders] Failed to query profiles", {
-        requestId,
-        message: profileError.message,
-      });
+      console.error("[push-reminders] Failed to query profiles", { requestId, message: profileError.message });
       await logRun(supabase, requestId, startedAt, false, {}, `profiles query: ${profileError.message}`);
       return errorResponse(500, "INTERNAL_ERROR", "Failed to load candidates", requestId);
     }
-
     for (const p of (profileRows ?? [])) {
-      profileMap.set(p.id, {
-        is_dev: p.is_dev,
-        last_wod_completion_local_date: p.last_wod_completion_local_date,
-      });
+      profileMap.set(p.id, { is_dev: p.is_dev });
     }
   }
 
@@ -447,38 +339,21 @@ Deno.serve(async (req) => {
     return successResponse(empty, requestId);
   }
 
-  const onboardedUserIds = [...profileMap.keys()];
-
-  // 3. Push tokens (active only) + 4. user streaks — chunked like profiles.
   const tokenRows: Array<{ user_id: string; expo_push_token: string; timezone: string }> = [];
-  const streakMap = new Map<string, string | null>();
-  for (const ids of chunk(onboardedUserIds, IN_CHUNK_SIZE)) {
+  for (const ids of chunk([...profileMap.keys()], IN_CHUNK_SIZE)) {
     const { data: tokenPage, error: tokenError } = await supabase
       .from("push_tokens")
       .select("user_id, expo_push_token, timezone")
       .in("user_id", ids)
       .is("disabled_at", null);
-
     if (tokenError) {
-      console.error("[push-reminders] Failed to query push_tokens", {
-        requestId,
-        message: tokenError.message,
-      });
+      console.error("[push-reminders] Failed to query push_tokens", { requestId, message: tokenError.message });
       await logRun(supabase, requestId, startedAt, false, {}, `push_tokens query: ${tokenError.message}`);
       return errorResponse(500, "INTERNAL_ERROR", "Failed to load candidates", requestId);
     }
     tokenRows.push(...(tokenPage ?? []));
-
-    const { data: streakRows } = await supabase
-      .from("user_streaks")
-      .select("user_id, last_activity_date")
-      .in("user_id", ids);
-    for (const s of (streakRows ?? [])) {
-      streakMap.set(s.user_id, s.last_activity_date);
-    }
   }
 
-  // Build flat candidate list (one row per token)
   const candidates: RawCandidate[] = tokenRows.map((t) => {
     const profile = profileMap.get(t.user_id)!;
     const ent = validEntMap.get(t.user_id)!;
@@ -486,14 +361,27 @@ Deno.serve(async (req) => {
       user_id: t.user_id,
       expo_push_token: t.expo_push_token,
       timezone: t.timezone,
-      push_reminders_enabled: true,
-      onboarding_completed: true,
       is_dev: profile.is_dev,
-      last_wod_completion_local_date: profile.last_wod_completion_local_date,
       entitlement_status: ent.status,
       entitlement_expires_at: ent.expires_at,
-      last_activity_date: streakMap.get(t.user_id) ?? null,
     };
+  });
+
+  const context = await loadContext(supabase, [...new Set(candidates.map((c) => c.user_id))], requestId);
+  if (!context) {
+    await logRun(supabase, requestId, startedAt, false, { checked: candidates.length }, "context query failed");
+    return errorResponse(500, "INTERNAL_ERROR", "Failed to load reminder context", requestId);
+  }
+
+  // Trial signups first, and within trial the people who have not started yet.
+  candidates.sort((a, b) => {
+    const aTrial = a.entitlement_status === "trial" ? 0 : 1;
+    const bTrial = b.entitlement_status === "trial" ? 0 : 1;
+    if (aTrial !== bTrial) return aTrial - bTrial;
+    const aLessons = context.get(a.user_id)?.lessonCount ?? 9999;
+    const bLessons = context.get(b.user_id)?.lessonCount ?? 9999;
+    if (aLessons !== bLessons) return aLessons - bLessons;
+    return a.user_id < b.user_id ? -1 : a.user_id > b.user_id ? 1 : 0;
   });
 
   const result = {
@@ -501,145 +389,112 @@ Deno.serve(async (req) => {
     checked: candidates.length,
     eligible: 0,
     sent: 0,
+    sent_trial: 0,
     skipped_duplicate: 0,
     skipped_out_of_window: 0,
     skipped_wod_complete: 0,
     skipped_entitlement_expired: 0,
     skipped_dev: 0,
+    skipped_context: 0,
     failed: 0,
-    // True when the per-run send cap (`limit`) stopped the loop early. The
-    // remaining eligible users were NOT sent to this run — visible here and in
-    // cron_run_log instead of a silent mid-batch function timeout.
     capped: false,
-    /** True when trial lesson counts could not be loaded. Those users got the legacy copy. */
-    trial_progress_failed: false,
     dry_run_would_send: [] as Array<{
       user_id: string;
-      reminder_type: string;
+      reminder_type: ReminderSlot;
       local_date: string;
-      days: number;
+      template_key: string;
       body: string;
     }>,
   };
 
-  const trialWindowIds = trialUsersInEveningWindow(candidates, includeDevUsers);
-  const trialProgress = await loadTrialProgress(supabase, trialWindowIds, requestId);
-  if (trialWindowIds.length > 0 && !trialProgress) {
-    result.trial_progress_failed = true;
-  }
+  const analytics: Array<{
+    distinctId: string;
+    event: string;
+    properties: Record<string, unknown>;
+    insertId: string;
+  }> = [];
 
   for (const candidate of candidates) {
     if (!dryRun && result.sent >= limit) {
       result.capped = true;
       break;
     }
-    // Skip is_dev accounts unless explicitly requested
     if (candidate.is_dev && !includeDevUsers) {
       result.skipped_dev += 1;
       continue;
     }
-
-    // Entitlement expiry check (mirrors requireEntitlement)
     if (!isEntitlementValid(candidate.entitlement_status, candidate.entitlement_expires_at)) {
       result.skipped_entitlement_expired += 1;
       continue;
     }
 
-    // Compute user local time
+    const facts = context.get(candidate.user_id);
+    if (!facts) {
+      result.skipped_context += 1;
+      continue;
+    }
+
     const { localDate, localHour } = getUserLocalDateTime(candidate.timezone);
-
-    // Trial users with notifications on get progress-specific copy, including
-    // a come-back line when today's lesson is already done. Paid subscribers
-    // stay on the legacy reminder and still get nothing after completing today.
-    let resolved: { type: ReminderType; days: number } | null = null;
-    let body = "";
-    let trialMeta: { lessonCount: number; body: string } | null = null;
-    if (candidate.entitlement_status === "trial" && localHour === 19 && trialProgress) {
-      const progress = trialProgress.get(candidate.user_id);
-      if (progress) {
-        const completedToday = trialCompletedToday(
-          progress.lastLocalDate,
-          candidate.last_activity_date,
-          candidate.last_wod_completion_local_date,
-          localDate,
-        );
-        const trialResolved = resolveTrialReminder(progress, localDate, completedToday);
-        if (trialResolved) {
-          resolved = trialResolved;
-          body = trialResolved.body;
-          trialMeta = { lessonCount: progress.count, body: trialResolved.body };
-        }
-      }
+    const completedToday = facts.wodCompletedOn === localDate;
+    const mainHour = resolveMainHour(
+      facts.reminderHour,
+      facts.lastCompletedAt ? new Date(facts.lastCompletedAt) : null,
+      candidate.timezone,
+    );
+    const slot = slotForHour(localHour, mainHour, false);
+    if (!slot) {
+      result.skipped_out_of_window += 1;
+      continue;
+    }
+    if (completedToday) {
+      result.skipped_wod_complete += 1;
+      continue;
     }
 
-    if (!resolved) {
-      const legacy = resolveReminderType(candidate, localDate, localHour);
-      if (!legacy) {
-        if (localHour !== 19) {
-          result.skipped_out_of_window += 1;
-        } else {
-          result.skipped_wod_complete += 1;
-        }
-        continue;
-      }
-      resolved = legacy;
-      body = legacyReminderBody(legacy.type, legacy.days);
-    }
+    const trial = candidate.entitlement_status === "trial";
+    const copy = resolveReminderCopy({
+      slot,
+      trial,
+      lessonCount: facts.lessonCount,
+      programDay: facts.programDay,
+      packTitle: facts.programTitle,
+      streak: facts.currentStreak,
+      lastActivityDate: facts.lastActivityDate,
+      localDate,
+      freezeUsedOn: facts.freezeUsedOn,
+      lastTemplateKey: slot === "main" ? facts.lastMainKey : facts.lastLastChanceKey,
+    });
 
     result.eligible += 1;
-
-    const title = "Relentless";
 
     if (dryRun) {
       result.dry_run_would_send.push({
         user_id: candidate.user_id,
-        reminder_type: resolved.type,
+        reminder_type: slot,
         local_date: localDate,
-        days: resolved.days,
-        body,
+        template_key: copy.templateKey,
+        body: copy.body,
       });
       continue;
     }
 
-    // Trial copy uses reminder_type trial_progress, while a 3+ lesson miss
-    // still uses the legacy type. Either can follow the other if a lesson is
-    // completed during the 7pm hour. One push per local day.
-    if (candidate.entitlement_status === "trial") {
-      const { data: alreadySent, error: alreadyErr } = await supabase
-        .from("push_notification_sends")
-        .select("id")
-        .eq("user_id", candidate.user_id)
-        .eq("local_date", localDate)
-        .limit(1);
-      if (alreadyErr) {
-        console.error("[push-reminders] Failed to check same-day send", {
-          requestId,
-          userId: candidate.user_id,
-          message: alreadyErr.message,
-        });
-        result.failed += 1;
-        continue;
-      }
-      if (alreadySent && alreadySent.length > 0) {
-        result.skipped_duplicate += 1;
-        continue;
-      }
-    }
+    const metadata = {
+      request_id: requestId,
+      template_key: copy.templateKey,
+      lesson_count: facts.lessonCount,
+      program_day: facts.programDay,
+      entitlement_status: candidate.entitlement_status,
+    };
 
-    // Claim the send slot (dedupe: unique on user_id, local_date, reminder_type)
     const { data: claimData, error: claimError } = await supabase
       .from("push_notification_sends")
       .insert({
         user_id: candidate.user_id,
         local_date: localDate,
-        reminder_type: resolved.type,
+        reminder_type: slot,
         expo_push_token: candidate.expo_push_token,
         dry_run: false,
-        metadata: {
-          request_id: requestId,
-          days: resolved.days,
-          ...(trialMeta ? { lesson_count: trialMeta.lessonCount, body: trialMeta.body } : {}),
-        },
+        metadata,
       })
       .select("id")
       .single();
@@ -658,12 +513,18 @@ Deno.serve(async (req) => {
       continue;
     }
 
-    // Send the notification
+    const data: Record<string, string> = {
+      kind: "workout_reminder",
+      templateKey: copy.templateKey,
+      slot,
+    };
+    if (facts.lessonId) data.lessonId = facts.lessonId;
+
     const pushResult = await sendExpoPush(
       expoAccessToken,
       candidate.expo_push_token,
-      title,
-      body,
+      copy.body,
+      data,
       requestId,
     );
 
@@ -673,10 +534,23 @@ Deno.serve(async (req) => {
         .update({ sent_at: new Date().toISOString() })
         .eq("id", claimData.id);
       result.sent += 1;
+      if (trial) result.sent_trial += 1;
+      analytics.push({
+        distinctId: candidate.user_id,
+        event: "push_sent",
+        insertId: claimData.id as string,
+        properties: {
+          template_key: copy.templateKey,
+          slot,
+          entitlement_status: candidate.entitlement_status,
+          program_day: facts.programDay,
+          lesson_count: facts.lessonCount,
+          trial,
+        },
+      });
       continue;
     }
 
-    // Handle DeviceNotRegistered: disable the token so it is excluded from future runs
     if (pushResult.deviceNotRegistered) {
       await supabase
         .from("push_tokens")
@@ -687,7 +561,7 @@ Deno.serve(async (req) => {
     console.error("[push-reminders] Push send failed", {
       requestId,
       userId: candidate.user_id,
-      reminderType: resolved.type,
+      reminderType: slot,
       deviceNotRegistered: pushResult.deviceNotRegistered,
       message: pushResult.message,
     });
@@ -696,9 +570,7 @@ Deno.serve(async (req) => {
       .from("push_notification_sends")
       .update({
         metadata: {
-          request_id: requestId,
-          days: resolved.days,
-          ...(trialMeta ? { lesson_count: trialMeta.lessonCount, body: trialMeta.body } : {}),
+          ...metadata,
           error: pushResult.message,
           device_not_registered: pushResult.deviceNotRegistered,
         },
@@ -706,6 +578,10 @@ Deno.serve(async (req) => {
       .eq("id", claimData.id);
 
     result.failed += 1;
+  }
+
+  if (!dryRun && analytics.length > 0) {
+    await capturePostHogBatch(analytics);
   }
 
   if (result.capped) {
@@ -719,6 +595,5 @@ Deno.serve(async (req) => {
 
   const { dry_run_would_send: _wouldSend, ...logSummary } = result;
   await logRun(supabase, requestId, startedAt, true, logSummary);
-
   return successResponse(result, requestId);
 });

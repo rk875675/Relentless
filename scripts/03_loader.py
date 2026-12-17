@@ -8,7 +8,9 @@ and loads it into the app:
   - upserts the COACH (by coach_key) and PROGRAM (by coach_id + program_key)
   - uploads audio + images to Supabase Storage at the manifest's exact paths
   - for each lesson: builds content_blocks that match the strict Zod schema,
-    generating timed_text captions (local Whisper) and total_audio_seconds (mp3),
+    generating timed_text from the coach script (Whisper only supplies timing,
+    including a start time on every word)
+    and total_audio_seconds (mp3),
     computing the lesson duration, and upserting the lesson + its MAC tags
   - writes new lessons as production_ready = false (preview gate)
   - ensures a Relentless V1 PostHog tile:
@@ -49,6 +51,7 @@ Deps:  pip install faster-whisper mutagen     (ffmpeg must be installed for Whis
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -57,6 +60,21 @@ import zipfile
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
+
+# Same as 04_sync_coach_profiles.py: the Coach Form URL and key live in the
+# gitignored repo .env. The loader only reads the process environment, so
+# without this it silently skips the portal and keeps the pack's snapshot.
+_env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env")
+if os.path.isfile(_env_path):
+    with open(_env_path, encoding="utf-8") as _ef:
+        for _line in _ef:
+            _line = _line.strip()
+            if _line and not _line.startswith("#") and "=" in _line:
+                _k, _, _v = _line.partition("=")
+                _k = _k.strip()
+                _v = _v.strip().strip('"').strip("'")
+                if _k and not os.environ.get(_k):
+                    os.environ[_k] = _v
 
 # ---------------------------------------------------------------------------
 # Config
@@ -85,8 +103,10 @@ POSTHOG_DASHBOARD_ID = int(os.environ.get("POSTHOG_DASHBOARD_ID", "1517002"))
 POSTHOG_PACK_DASHBOARD_ID = int(os.environ.get("POSTHOG_PACK_DASHBOARD_ID", "2104819"))
 POSTHOG_CTA_DATE_FROM = "2026-05-16T00:00:00"
 
-GAP_THRESHOLD = 1.2   # seconds of silence; see _GAP_BREAK_REQUIRES_CLAUSE
-MAX_CHARS = 75        # caption display limit
+# One line of the 22px semibold voiceover card, kept short enough that a
+# phone wrap stays inside three lines. Cards are 1–3 lines. Each word has
+# its own start time so the player can light it as it is spoken.
+CAPTION_LINE = 24
 UUID_NS = uuid.uuid5(uuid.NAMESPACE_URL, "relentless.app/lessons")
 
 # blocks that pass straight through (they already match the strict Zod schema)
@@ -108,19 +128,11 @@ _USE_CLI_DB = False
 _STORAGE_JWT = None
 
 
-def _resolve_storage_jwt():
-    """Get a token that Storage accepts.
+def _fetch_legacy_service_jwt():
+    """Legacy service-role JWT via the logged-in Supabase CLI.
 
-    Prefer the already-configured KEY (legacy JWT or sb_secret — both work on
-    this project). Only fall back to a CLI-fetched legacy JWT if KEY is unset.
-    `npx supabase` has no win32-x64 binary in some environments; try `supabase`
-    on PATH first."""
-    global _STORAGE_JWT
-    if _STORAGE_JWT:
-        return _STORAGE_JWT
-    if KEY:
-        _STORAGE_JWT = KEY
-        return _STORAGE_JWT
+    Never prints the key. Used when SUPABASE_SERVICE_ROLE_KEY is unset, and
+    when Storage rejects a non-JWT secret (Invalid Compact JWS)."""
     try:
         cmd = ["supabase", "projects", "api-keys", "--project-ref", PROJECT_REF]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -129,13 +141,33 @@ def _resolve_storage_jwt():
                 ["npx", "supabase", "projects", "api-keys", "--project-ref", PROJECT_REF],
                 capture_output=True, text=True, timeout=60, shell=True
             )
+        if result.returncode != 0:
+            return None
         keys = json.loads(result.stdout).get("keys", [])
         for k in keys:
-            if k.get("id") == "service_role" and k.get("type") == "legacy":
-                _STORAGE_JWT = k["api_key"]
-                return _STORAGE_JWT
+            if k.get("id") == "service_role" and k.get("type") == "legacy" and k.get("api_key"):
+                return k["api_key"]
     except Exception:
-        pass
+        return None
+    return None
+
+
+def _resolve_storage_jwt():
+    """Get a token that Storage accepts.
+
+    Prefer the already-configured KEY (legacy JWT or sb_secret). Fall back to
+    a CLI-fetched legacy JWT if KEY is unset. `npx supabase` has no win32-x64
+    binary in some environments; try `supabase` on PATH first."""
+    global _STORAGE_JWT
+    if _STORAGE_JWT:
+        return _STORAGE_JWT
+    if KEY:
+        _STORAGE_JWT = KEY
+        return _STORAGE_JWT
+    legacy = _fetch_legacy_service_jwt()
+    if legacy:
+        _STORAGE_JWT = legacy
+        return _STORAGE_JWT
     sys.exit("ERROR: cannot resolve a token for Storage uploads. Set SUPABASE_SERVICE_ROLE_KEY "
              "to the project service-role key, or ensure the Supabase CLI is logged in.")
 
@@ -277,14 +309,31 @@ def rest_delete(table, fil_query):
 def storage_upload(bucket, path, data, content_type):
     """Upload to Storage using a resolved JWT (legacy key still works for Storage
     even when PostgREST legacy keys are disabled)."""
+    global _STORAGE_JWT
     jwt = _resolve_storage_jwt()
     url = f"{URL}/storage/v1/object/{bucket}/{path}"
-    headers = {
-        "apikey": jwt, "Authorization": f"Bearer {jwt}",
-        "Content-Type": content_type, "x-upsert": "true",
-    }
-    req = Request(url, data=data, method="POST", headers=headers)
-    _open(req, timeout=600).read()
+
+    def _post(token):
+        headers = {
+            "apikey": token, "Authorization": f"Bearer {token}",
+            "Content-Type": content_type, "x-upsert": "true",
+            # sb_secret keys are rejected when the client looks like a browser.
+            "User-Agent": "relentless-loader/1.0",
+        }
+        req = Request(url, data=data, method="POST", headers=headers)
+        _open(req, timeout=600).read()
+
+    try:
+        _post(jwt)
+    except RuntimeError as e:
+        if "Invalid Compact JWS" not in str(e):
+            raise
+        legacy = _fetch_legacy_service_jwt()
+        if not legacy:
+            raise
+        _STORAGE_JWT = legacy
+        print("  (storage rejected the configured key — retrying with the CLI legacy token)")
+        _post(legacy)
 
 
 def content_type_for(path):
@@ -452,8 +501,8 @@ def normalize_breathing(block):
 
 
 # ---------------------------------------------------------------------------
-# Whisper captions (local, free). Reused from gen_sentence_cues_15_30.py logic:
-# group words into sentence/clause cues; start_s = first word; <= MAX_CHARS.
+# Voiceover captions. The coach script is what the athlete reads. Whisper
+# word timestamps decide when each word lights up. Cards are at most three lines.
 # ---------------------------------------------------------------------------
 _WHISPER = None
 
@@ -467,34 +516,8 @@ def _whisper():
     return _WHISPER
 
 
-def _ends_sentence(w):
-    t = w.rstrip()
-    return t.endswith(".") or t.endswith("?") or t.endswith("!")
-
-
-def _cap(t):
-    return (t[0].upper() + t[1:]) if t else t
-
-
-# When a token STARTS with one of these it attaches to the previous word with no
-# leading space, so Whisper tokens like "one", "-on", "-one" detokenize to
-# "one-on-one" and "word", "," -> "word," (not "word ,").
-_ATTACH_LEFT_PREFIXES = (",", ".", ";", ":", "!", "?", ")", "]", "}", "'", "\u2019", "-", "\u2014", "\u2013", "%")
-# Word-final punctuation that marks a natural clause boundary we may break after.
-_CLAUSE_END = (",", ";", ":", "\u2014", "\u2013")
-
-# 2026-09-07 caption grouping (reversible).
-# True  = a 1.2s pause starts a new cue ONLY if the last word ended a clause
-#         (comma / dash / etc). Stops mid-sentence chops like "Race brings."
-# False = OLD behavior: any 1.2s pause starts a new cue.
-# Flip to False if the next pack's captions look worse (over-merged lines).
-# Does not change live lessons until that pack is loaded.
-_GAP_BREAK_REQUIRES_CLAUSE = True
-
-# Known Whisper homophone slips to correct in generated captions. The AUDIO is
-# correct; the transcript mishears it (e.g. "day two" -> "today too"). Exact,
-# case-sensitive substring replacements applied to every generated cue so a
-# re-load never re-introduces a fixed caption. Add pairs here as they surface.
+# Known Whisper slips, used only when a voiceover has no coach script.
+# Script captions are not rewritten.
 _CAPTION_TEXT_FIXES = (
     ("welcome today too", "welcome to day two"),
     ("Welcome today too", "Welcome to day two"),
@@ -511,6 +534,10 @@ def _apply_caption_fixes(cues):
                 t = t.replace(wrong, right)
         c["text"] = t
     return cues
+
+
+# Whisper tokens like "one", "-on", "-one" detokenize to "one-on-one".
+_ATTACH_LEFT_PREFIXES = (",", ".", ";", ":", "!", "?", ")", "]", "}", "'", "\u2019", "-", "\u2014", "\u2013", "%")
 
 
 def _detok(tokens):
@@ -530,78 +557,217 @@ def _detok(tokens):
     return out
 
 
-def _text_of(words):
-    return _detok([w["word"] for w in words]).strip()
+_ABBREV = {
+    "dr", "mr", "mrs", "ms", "st", "vs", "etc", "e.g", "i.e", "jr", "sr",
+}
+# A new card can start on these without sounding cut off mid-phrase.
+_CAPTION_CLAUSE = {"and", "or", "but", "so", "because"}
+_CAPTION_SOFT_START = {"the", "a", "an", "that", "who", "when", "to"}
 
 
-def _split_long(words, warnings=None):
-    """Split an over-long sentence into <= MAX_CHARS cues, breaking only at natural
-    clause boundaries (commas, dashes, etc.), never mid-clause. Falls back to a
-    word boundary only when a single clause itself exceeds MAX_CHARS. Every word is
-    kept verbatim; start_s = first word of each cue. Implements the days 8-30 rule
-    (CONTENT_DELIVERY_GUIDE 12d/12e): a cue is a complete sentence or natural
-    clause, never a mid-stream fragment. A non-clause fallback break is flagged so
-    a reviewer can minimally paraphrase that sentence (the 12e manual step)."""
-    cues, buf = [], []
+def _lead_cap(text):
+    text = text.strip()
+    if text and text[0].islower():
+        return text[0].upper() + text[1:]
+    return text
+
+
+def _caption_lines(text):
+    """How many lines this card wraps to on the voiceover screen."""
+    words = text.split()
+    if not words:
+        return 1
+    lines = 1
+    col = 0
     for w in words:
-        buf.append(w)
-        if len(_text_of(buf)) > MAX_CHARS and len(buf) > 1:
-            cut = -1
-            for j in range(len(buf) - 2, -1, -1):
-                if buf[j]["word"].strip().endswith(_CLAUSE_END):
-                    cut = j
-                    break
-            if cut >= 0:
-                cues.append(buf[: cut + 1])
-                buf = buf[cut + 1:]
-            else:
-                if warnings is not None:
-                    warnings.append(
-                        "long sentence split mid-stream (no clause boundary) — "
-                        f"paraphrase to <= {MAX_CHARS} chars at review: {_text_of(buf[:-1])!r}"
-                    )
-                cues.append(buf[:-1])
-                buf = [w]
-    if buf:
-        cues.append(buf)
-    return [{"start_s": round(c[0]["start"], 2), "text": _cap(_text_of(c))} for c in cues]
-
-
-def _ends_clause(w):
-    return w.rstrip().endswith(_CLAUSE_END)
-
-
-def _words_to_cues(words, warnings=None):
-    groups, buf = [], []
-    for i, w in enumerate(words):
-        buf.append(w)
-        gap_break = (
-            i + 1 < len(words)
-            and (words[i + 1]["start"] - w["end"]) >= GAP_THRESHOLD
-            and (not _GAP_BREAK_REQUIRES_CLAUSE or _ends_clause(w["word"]))
-        )
-        if _ends_sentence(w["word"]) or gap_break:
-            groups.append(buf); buf = []
-    if buf:
-        groups.append(buf)
-    cues = []
-    for g in groups:
-        text = _text_of(g)
-        if len(text) <= MAX_CHARS:
-            cues.append({"start_s": round(g[0]["start"], 2), "text": _cap(text)})
+        if col == 0:
+            col = len(w)
+        elif col + 1 + len(w) <= CAPTION_LINE:
+            col += 1 + len(w)
         else:
-            cues.extend(_split_long(g, warnings))
-    return _apply_caption_fixes(cues)
+            lines += 1
+            col = len(w)
+    return lines
 
 
-def transcribe(path, offset=0.0, warnings=None):
-    segs, _ = _whisper().transcribe(path, word_timestamps=True, language="en",
-                                    beam_size=5, vad_filter=False)
-    words = []
-    for s in segs:
-        for w in (s.words or []):
-            words.append({"start": w.start + offset, "end": w.end + offset, "word": w.word})
-    return _words_to_cues(words, warnings)
+def _caption_display_words(script):
+    text = " ".join(script.replace("\r\n", "\n").split())
+    return [w for w in text.split(" ") if w]
+
+
+def _caption_sentence_end(word, next_word):
+    """True when this token ends a sentence. Abbreviations and '1.' do not."""
+    if not word or word[-1] not in ".!?":
+        return False
+    core = word.rstrip(".!?").lower().strip("\"'")
+    if core in _ABBREV or (len(core) == 1 and core.isalpha()) or core.isdigit():
+        return False
+    if next_word is None:
+        return True
+    return bool(re.match(r"[A-Z\"“]", next_word))
+
+
+def _caption_sentences(words):
+    sent = []
+    out = []
+    for i, w in enumerate(words):
+        sent.append(w)
+        nxt = words[i + 1]["text"] if i + 1 < len(words) else None
+        if _caption_sentence_end(w["text"], nxt):
+            out.append(sent)
+            sent = []
+    if sent:
+        out.append(sent)
+    return out
+
+
+def _caption_join(words):
+    return " ".join(w["text"] for w in words)
+
+
+def _caption_split_at(words):
+    """Index the next card starts at. Both sides stay within three lines."""
+    cands = []
+    for i in range(3, len(words) - 2):
+        left, right = words[:i], words[i:]
+        if _caption_lines(_caption_join(left)) > 3 or _caption_lines(_caption_join(right)) > 3:
+            continue
+        punct = left[-1]["text"].endswith((",", ";", ":"))
+        head = right[0]["text"].lower().strip(".,;:!?\"'")
+        soft = head in _CAPTION_CLAUSE or head in _CAPTION_SOFT_START
+        kind = 0 if punct else (1 if soft else 2)
+        balance = abs(_caption_lines(_caption_join(left)) - _caption_lines(_caption_join(right)))
+        char_bal = abs(len(_caption_join(left)) - len(_caption_join(right)))
+        cands.append((kind, balance, char_bal, i))
+    if cands:
+        cands.sort()
+        return cands[0][3]
+    best = None
+    for i in range(3, len(words) - 2):
+        if _caption_lines(_caption_join(words[:i])) <= 3:
+            best = i
+        else:
+            break
+    return best or max(3, len(words) // 2)
+
+
+def _caption_fit(words):
+    if not words:
+        return []
+    if _caption_lines(_caption_join(words)) <= 3:
+        return [words]
+    i = _caption_split_at(words)
+    return _caption_fit(words[:i]) + _caption_fit(words[i:])
+
+
+def _caption_cards(words):
+    cues = []
+    for sent in _caption_sentences(words):
+        for phrase in _caption_fit(sent):
+            cues.append({
+                "start_s": phrase[0]["start_s"],
+                "text": _caption_join(phrase),
+                "words": [{"text": w["text"], "start_s": w["start_s"]} for w in phrase],
+            })
+    return cues
+
+
+def _import_align():
+    align_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voiceover_align")
+    if align_dir not in sys.path:
+        sys.path.insert(0, align_dir)
+    import align_voiceover
+    return align_voiceover
+
+
+def _whisper_word_spans(path, offset):
+    align = _import_align()
+    segs, _ = _whisper().transcribe(
+        path,
+        word_timestamps=True,
+        language="en",
+        beam_size=5,
+        vad_filter=False,
+        # Previous-text prompting makes Whisper repeat a line and skip the middle.
+        condition_on_previous_text=False,
+    )
+    spans = []
+    for seg in segs:
+        for w in (getattr(seg, "words", None) or []):
+            raw = (w.word or "").strip()
+            if not raw:
+                continue
+            norm = align.normalize_text(raw)
+            if not norm:
+                continue
+            spans.append(align.WordSpan(
+                start_s=float(w.start) + offset,
+                end_s=float(w.end) + offset,
+                norm=norm,
+                raw=raw,
+            ))
+    return spans
+
+
+def _caption_word_times(display, spans, warnings):
+    """One start time per script word, in order. Whisper never rewrites the words."""
+    from difflib import SequenceMatcher
+
+    if not display:
+        return []
+    if not spans:
+        warnings.append("caption timing: Whisper returned no words")
+        return [{"text": w, "start_s": 0.0} for w in display]
+
+    align = _import_align()
+    norms = [align.normalize_text(w) or "" for w in display]
+    whisper = [s.norm for s in spans]
+    matcher = SequenceMatcher(a=norms, b=whisper, autojunk=False)
+    mapped = [None] * len(norms)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                mapped[i1 + k] = j1 + k
+        elif tag == "replace" and j2 > j1 and i2 > i1:
+            width = j2 - j1
+            count = i2 - i1
+            for k in range(count):
+                mapped[i1 + k] = j1 + min(width - 1, k * width // count)
+    last = None
+    for i, idx in enumerate(mapped):
+        if idx is not None:
+            last = idx
+        elif last is not None:
+            mapped[i] = last
+    nxt = None
+    for i in range(len(mapped) - 1, -1, -1):
+        if mapped[i] is not None:
+            nxt = mapped[i]
+        elif nxt is not None:
+            mapped[i] = nxt
+
+    prev = 0.0
+    out = []
+    for i, w in enumerate(display):
+        idx = mapped[i]
+        t = float(spans[idx].start_s) if idx is not None else prev
+        if t < prev:
+            t = prev
+        t = round(t, 2)
+        if t < prev:
+            t = prev
+        prev = t
+        out.append({"text": w, "start_s": t})
+    return out
+
+
+def _script_source(block):
+    script = block.get("script")
+    if isinstance(script, list):
+        return "\n".join(str(x).strip() for x in script if str(x).strip())
+    if isinstance(script, str):
+        return script.strip()
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -613,10 +779,10 @@ def mp3_seconds(path):
 
 
 def build_voiceover(block, pack_dir, dry_run, warnings):
-    """Upload each segment, build a clean voiceover block (drops 'script',
-    fills total_audio_seconds + cumulative timed_text). No 'script' key —
-    it is NOT in the content_blocks schema and would be dropped."""
-    audio_paths, cues, total, offset = [], [], 0.0, 0.0
+    """Upload each segment. Caption words come from the coach script; Whisper
+    only places start_s. No 'script' key — it is not in the content_blocks schema."""
+    script = _script_source(block)
+    audio_paths, spans, total, offset = [], [], 0.0, 0.0
     for rel in block["audio_files"]:
         local = os.path.join(pack_dir, *rel.split("/"))
         if not os.path.exists(local):
@@ -625,15 +791,34 @@ def build_voiceover(block, pack_dir, dry_run, warnings):
         if not dry_run:
             with open(local, "rb") as f:
                 storage_upload(AUDIO_BUCKET, rel, f.read(), "audio/mpeg")
-        cues.extend(transcribe(local, offset=offset, warnings=warnings))
+        spans.extend(_whisper_word_spans(local, offset))
         audio_paths.append(rel)
         offset += dur
         total += dur
-    for c in cues:
-        if len(c["text"]) > MAX_CHARS:
-            warnings.append(f"caption > {MAX_CHARS} chars: {c['text']!r}")
+
+    if script:
+        display = _caption_display_words(script)
+    else:
+        warnings.append(
+            "voiceover has no script; captions follow Whisper and can mishear words"
+        )
+        heard = _detok([s.raw for s in spans])
+        heard = _apply_caption_fixes([{"text": heard}])[0]["text"]
+        display = _caption_display_words(_lead_cap(heard))
+
+    if not display:
+        raise ValueError("voiceover produced no captions")
+
+    timed = _caption_word_times(display, spans, warnings)
+    aligned = _caption_cards(timed)
+    for c in aligned:
+        n = _caption_lines(c["text"])
+        if n > 3:
+            warnings.append(
+                f"caption is {n} lines: {c['text'][:90]!r}"
+            )
     return {"type": "voiceover", "audio_files": audio_paths,
-            "total_audio_seconds": round(total, 2), "timed_text": cues}
+            "total_audio_seconds": round(total, 2), "timed_text": aligned}
 
 
 def estimate_duration(blocks):
@@ -988,6 +1173,7 @@ def main():
     built_blocks = {}
     for lesson in program["lessons"]:
         seq = lesson["sequence"]
+        print(f"  building lesson {seq}...", flush=True)
         out_blocks = []
         for b in lesson["blocks"]:
             if b["type"] == "voiceover":

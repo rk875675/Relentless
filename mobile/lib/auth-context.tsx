@@ -16,6 +16,7 @@ import { clearOnboardingProgress, markDeviceHadAccount } from './onboarding-loca
 import { flushPendingGrantJournal } from './pending-grant-journal';
 import { runOnboardingCompletionExtras } from './onboarding-completion-extras';
 import { restorePurchasesViaStoreKit } from './iap-restore';
+import { clearWidgetSnapshot } from './widget-snapshot';
 import { MAX_SPORT_LEN } from './sport-presets';
 
 /** Google / Apple OAuth pitfalls: see `mobile/docs/AUTH_SOCIAL_SIGNIN.md`. */
@@ -746,6 +747,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
+    clearWidgetSnapshot();
     await clearOnboardingProgress();
     optimisticGrantActiveRef.current = false;
     setIsOptimisticGrant(false);

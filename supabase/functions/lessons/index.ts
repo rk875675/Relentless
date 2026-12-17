@@ -60,9 +60,10 @@ async function programPreviewUserId(
   return (data?.preview_user_id as string | null) ?? null;
 }
 
-// Unpublished lessons are playable by is_dev accounts and by the one account
-// named on programs.preview_user_id. A preview_user_id on a live pack still
-// hides that pack from other non-dev accounts.
+// Unpublished lessons are playable by is_dev accounts. An unpublished pack
+// with programs.preview_user_id set is playable only by that account, including
+// against other is_dev accounts. A preview_user_id on a live pack still hides
+// that pack from other non-dev accounts only.
 async function lessonVisibleToUser(
   supabase: ReturnType<typeof createServiceClient>,
   userId: string,
@@ -263,66 +264,82 @@ async function loadCoachAndProgram(
   let programTotalDays: number | null = null;
 
   const coachId = (lesson.coach_id as string | null) ?? null;
-  if (coachId) {
-    const { data: c } = await supabase
-      .from("coaches")
-      .select(
-        "coach_key, name, credentials, bio, long_bio, avatar_url, offer_label, external_url, intro_video_path, intro_video_approved",
-      )
-      .eq("id", coachId)
-      .maybeSingle();
-    if (c) {
-      // avatar_url stores a storage path (loader uploads into the same bucket
-      // as lesson audio); sign it. Absolute URLs pass through untouched.
-      let avatarUrl = (c.avatar_url as string | null) ?? null;
-      if (avatarUrl && !/^https?:\/\//i.test(avatarUrl)) {
-        const signedMap = await getSignedUrls(supabase, [avatarUrl]);
-        avatarUrl = signedMap.get(avatarUrl) ?? null;
-      }
-      // Sign the intro video path only when the coach has approved it.
-      // The audio_url_cache table keeps the signed URL stable for 1 hour so
-      // all concurrent users receive the same URL and the CDN can cache the
-      // actual video bytes at the edge.
-      // Absolute https:// paths (e.g. a temporary test URL) pass through as-is.
-      let introVideoUrl: string | null = null;
-      const videoPath = (c.intro_video_path as string | null) ?? null;
-      if (videoPath && c.intro_video_approved === true) {
-        if (/^https?:\/\//i.test(videoPath)) {
-          introVideoUrl = videoPath;
-        } else {
-          const signedMap = await getSignedUrls(supabase, [videoPath]);
-          introVideoUrl = signedMap.get(videoPath) ?? null;
-        }
-      }
-      coach = {
-        coach_key: (c.coach_key as string | null) ?? null,
-        name: c.name as string,
-        credentials: (c.credentials as string | null) ?? null,
-        bio: (c.bio as string | null) ?? null,
-        long_bio: (c.long_bio as string | null) ?? null,
-        avatar_url: avatarUrl,
-        offer_label: (c.offer_label as string | null) ?? null,
-        external_url: (c.external_url as string | null) ?? null,
-        intro_video_url: introVideoUrl,
-      };
+  const programId = (lesson.program_id as string | null) ?? null;
+
+  // Coach, program title, and day count are independent. One round trip
+  // instead of three, then a single signing pass for avatar + intro video.
+  const [coachRes, programRes, countRes] = await Promise.all([
+    coachId
+      ? supabase
+        .from("coaches")
+        .select(
+          "coach_key, name, credentials, bio, long_bio, avatar_url, offer_label, external_url, intro_video_path, intro_video_approved",
+        )
+        .eq("id", coachId)
+        .maybeSingle()
+      : Promise.resolve({ data: null }),
+    programId
+      ? supabase
+        .from("programs")
+        .select("title, program_key")
+        .eq("id", programId)
+        .maybeSingle()
+      : Promise.resolve({ data: null }),
+    programId
+      ? supabase
+        .from("lessons")
+        .select("id", { count: "exact", head: true })
+        .eq("program_id", programId)
+      : Promise.resolve({ count: null as number | null }),
+  ]);
+
+  const c = coachRes.data;
+  if (c) {
+    // avatar_url stores a storage path (loader uploads into the same bucket
+    // as lesson audio); sign it. Absolute URLs pass through untouched.
+    let avatarUrl = (c.avatar_url as string | null) ?? null;
+    // Sign the intro video path only when the coach has approved it.
+    // The audio_url_cache table keeps the signed URL stable for 1 hour so
+    // all concurrent users receive the same URL and the CDN can cache the
+    // actual video bytes at the edge.
+    // Absolute https:// paths (e.g. a temporary test URL) pass through as-is.
+    const videoPath = (c.intro_video_path as string | null) ?? null;
+    const videoApproved = c.intro_video_approved === true;
+    const pathsToSign: string[] = [];
+    if (avatarUrl && !/^https?:\/\//i.test(avatarUrl)) pathsToSign.push(avatarUrl);
+    if (videoPath && videoApproved && !/^https?:\/\//i.test(videoPath)) {
+      pathsToSign.push(videoPath);
     }
+    const signedMap = pathsToSign.length > 0
+      ? await getSignedUrls(supabase, pathsToSign)
+      : new Map<string, string>();
+    if (avatarUrl && !/^https?:\/\//i.test(avatarUrl)) {
+      avatarUrl = signedMap.get(avatarUrl) ?? null;
+    }
+    let introVideoUrl: string | null = null;
+    if (videoPath && videoApproved) {
+      introVideoUrl = /^https?:\/\//i.test(videoPath)
+        ? videoPath
+        : signedMap.get(videoPath) ?? null;
+    }
+    coach = {
+      coach_key: (c.coach_key as string | null) ?? null,
+      name: c.name as string,
+      credentials: (c.credentials as string | null) ?? null,
+      bio: (c.bio as string | null) ?? null,
+      long_bio: (c.long_bio as string | null) ?? null,
+      avatar_url: avatarUrl,
+      offer_label: (c.offer_label as string | null) ?? null,
+      external_url: (c.external_url as string | null) ?? null,
+      intro_video_url: introVideoUrl,
+    };
   }
 
-  const programId = (lesson.program_id as string | null) ?? null;
-  if (programId) {
-    const { data: p } = await supabase
-      .from("programs")
-      .select("title, program_key")
-      .eq("id", programId)
-      .maybeSingle();
-    if (p?.title) programTitle = p.title as string;
-    programKey = (p?.program_key as string | null) ?? null;
-
-    const { count } = await supabase
-      .from("lessons")
-      .select("id", { count: "exact", head: true })
-      .eq("program_id", programId);
-    if (typeof count === "number" && count > 0) programTotalDays = count;
+  const p = programRes.data;
+  if (p?.title) programTitle = p.title as string;
+  if (programId) programKey = (p?.program_key as string | null) ?? null;
+  if (typeof countRes.count === "number" && countRes.count > 0) {
+    programTotalDays = countRes.count;
   }
 
   return {
@@ -407,7 +424,8 @@ async function handleList(
   const to = from + limit - 1;
 
   // Profile drives both the past-WOD gating below and the preview gate: lessons
-  // flagged production_ready = false are catalog-visible ONLY to is_dev accounts.
+  // flagged production_ready = false are catalog-visible to is_dev accounts,
+  // unless the pack names a single preview account.
   const { data: profileRow } = await supabase
     .from("profiles")
     .select("current_program_day, is_dev, active_program_id")
@@ -442,22 +460,27 @@ async function handleList(
       : 1;
 
   // Live packs assigned to someone else stay hidden from non-dev accounts.
-  // Unpublished packs are already excluded by the production_ready filter
-  // below, except the one assigned to this user. Dev accounts see every pack.
+  // An unpublished pack named to one account is hidden from everyone else,
+  // including other is_dev accounts. Unpublished packs with a null
+  // preview_user_id stay on the normal is_dev gate (the production_ready
+  // filter below). Non-dev queries already omit those unpublished rows, so
+  // they are not added to the post-filter lock (that would under-count).
   let lockedProgramIds: string[] = [];
   let previewProgramIds: string[] = [];
-  if (!isDev) {
-    const { data: previewPrograms, error: previewErr } = await supabase
-      .from("programs")
-      .select("id, preview_user_id, production_ready")
-      .not("preview_user_id", "is", null);
-    if (previewErr) {
-      return errorResponse(500, "INTERNAL_ERROR", "Failed to fetch lessons", requestId);
-    }
-    for (const p of previewPrograms ?? []) {
-      const row = p as { id: string; preview_user_id: string; production_ready: boolean };
-      if (row.preview_user_id === userId) previewProgramIds.push(row.id);
-      else if (row.production_ready === true) lockedProgramIds.push(row.id);
+  const { data: previewPrograms, error: previewErr } = await supabase
+    .from("programs")
+    .select("id, preview_user_id, production_ready")
+    .not("preview_user_id", "is", null);
+  if (previewErr) {
+    return errorResponse(500, "INTERNAL_ERROR", "Failed to fetch lessons", requestId);
+  }
+  for (const p of previewPrograms ?? []) {
+    const row = p as { id: string; preview_user_id: string; production_ready: boolean };
+    if (row.preview_user_id === userId) previewProgramIds.push(row.id);
+    else if (row.production_ready === true) {
+      if (!isDev) lockedProgramIds.push(row.id);
+    } else if (isDev) {
+      lockedProgramIds.push(row.id);
     }
   }
 
@@ -920,6 +943,13 @@ async function isActivePackFinished(
   }
 }
 
+/** Home does not play the lesson. The player loads GET /lessons/:id for audio. */
+function lessonWithoutBlocks(lesson: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(lesson, "content_blocks")) return lesson;
+  const { content_blocks: _blocks, ...rest } = lesson;
+  return rest;
+}
+
 // ---------------------------------------------------------------------------
 // C3 — Daily Workout (next scheduled lesson)
 // Uses get_next_lesson_data RPC for a single DB round-trip (profile + lesson +
@@ -965,18 +995,22 @@ async function handleNext(
   const isSprint = rpc.is_sprint as boolean;
   const effectiveDay = rpc.effective_day as number;
   const totalDays = rpc.total_days as number;
+  const lessonId = typeof lesson.id === "string" ? lesson.id : null;
 
-  // URL signing still requires the storage SDK (cannot be done in SQL)
-  const enriched = await resolveContentBlockUrls(supabase, lesson);
+  // Signing every content-block audio file here blocked the home card on each
+  // new pack (one cache miss per file). The player signs them on /lessons/:id.
+  const cardLesson = lessonWithoutBlocks(lesson);
 
-  // Sign coach avatar if it's a storage path; sign intro video if approved.
-  let coach = rpc.coach as Record<string, unknown> | null;
-  if (coach) {
+  const coachPromise = (async () => {
+    let coach = rpc.coach as Record<string, unknown> | null;
+    if (!coach) return coach;
     const pathsToSign: string[] = [];
     const avatarPath = coach.avatar_url as string | null;
     if (avatarPath && !/^https?:\/\//i.test(avatarPath)) pathsToSign.push(avatarPath);
     const videoPath = (coach.intro_video_path as string | null) ?? null;
-    if (videoPath && coach.intro_video_approved === true) pathsToSign.push(videoPath);
+    if (videoPath && coach.intro_video_approved === true && !/^https?:\/\//i.test(videoPath)) {
+      pathsToSign.push(videoPath);
+    }
 
     const signedMap = pathsToSign.length > 0
       ? await getSignedUrls(supabase, pathsToSign)
@@ -992,7 +1026,7 @@ async function handleNext(
       }
     }
 
-    coach = {
+    return {
       ...coach,
       avatar_url: avatarPath && signedMap.has(avatarPath)
         ? signedMap.get(avatarPath)!
@@ -1002,13 +1036,18 @@ async function handleNext(
       intro_video_path: undefined,
       intro_video_approved: undefined,
     };
-  }
+  })();
+
+  const [coach, programComplete] = await Promise.all([
+    coachPromise,
+    isActivePackFinished(supabase, userId, totalDays, effectiveDay, lessonId),
+  ]);
 
   const programTotalDays = (rpc.program_total_days as number | null) ??
     (totalDays > 0 ? totalDays : null);
 
   const lessonData = {
-    ...enriched,
+    ...cardLesson,
     id: lesson.id,
     program_day: effectiveDay,
     program_version: isSprint ? PROGRAM_VERSION : null,
@@ -1020,13 +1059,6 @@ async function handleNext(
   };
 
   const repeatLesson = (rpc.repeat_lesson as Record<string, unknown> | null) ?? null;
-  const programComplete = await isActivePackFinished(
-    supabase,
-    userId,
-    totalDays,
-    effectiveDay,
-    typeof lessonData.id === "string" ? lessonData.id : null,
-  );
   const packCoverImage = await packCompleteCover(
     supabase,
     typeof rpc.program_id === "string" ? rpc.program_id : null,
@@ -1113,16 +1145,26 @@ async function handleNextLegacy(
     return errorResponse(404, "NOT_FOUND", "Scheduled lesson not found or unpublished", requestId);
   }
 
-  const { data: categories } = await supabase
-    .from("lesson_categories")
-    .select("category")
-    .eq("lesson_id", lesson.id);
-
-  const enriched = await resolveContentBlockUrls(supabase, lesson as Record<string, unknown>);
-  const extras = await loadCoachAndProgram(supabase, lesson as Record<string, unknown>);
+  const [{ data: categories }, extras, repeatLesson, programComplete] = await Promise.all([
+    supabase
+      .from("lesson_categories")
+      .select("category")
+      .eq("lesson_id", lesson.id),
+    loadCoachAndProgram(supabase, lesson as Record<string, unknown>),
+    completedToday && completedDay >= 1
+      ? lookupRepeatLesson(supabase, completedDay, activeProgramId)
+      : Promise.resolve(null),
+    isActivePackFinished(
+      supabase,
+      userId,
+      totalDays,
+      effectiveDay,
+      lesson.id as string,
+    ),
+  ]);
 
   const lessonData = {
-    ...enriched,
+    ...lessonWithoutBlocks(lesson as Record<string, unknown>),
     id: lesson.id,
     program_day: effectiveDay,
     program_version: isSprint ? PROGRAM_VERSION : null,
@@ -1132,19 +1174,6 @@ async function handleNextLegacy(
     program_key: extras.program_key,
     program_total_days: extras.program_total_days ?? (totalDays > 0 ? totalDays : null),
   };
-
-  const repeatLesson =
-    completedToday && completedDay >= 1
-      ? await lookupRepeatLesson(supabase, completedDay, activeProgramId)
-      : null;
-
-  const programComplete = await isActivePackFinished(
-    supabase,
-    userId,
-    totalDays,
-    effectiveDay,
-    typeof lessonData.id === "string" ? lessonData.id : null,
-  );
   const packCoverImage = await packCompleteCover(
     supabase,
     activeProgramId,

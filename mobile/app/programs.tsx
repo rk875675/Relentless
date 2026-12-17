@@ -2,7 +2,6 @@ import { useCallback, useState } from 'react';
 import {
   Alert,
   FlatList,
-  Image,
   RefreshControl,
   StyleSheet,
   Text,
@@ -17,10 +16,12 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { apiFetch } from '@/lib/api';
 import { getCached, setCached } from '@/lib/api-cache';
+import { prefetchRemoteImages } from '@/lib/prefetch-images';
 import { GRANT_PHOTO, coachAvatarSource } from '@/lib/coach-photo';
 import { GRANT_CHIASSON_NAME } from '@/lib/grant-attribution';
 import { trackPackCtaClicked } from '@/lib/core-analytics';
 import { selectProgram } from '@/lib/switch-program';
+import { FadeImage } from '@/components/FadeImage';
 import { ProgramListSkeleton } from '@/components/Skeleton';
 import { colors, spacing } from '@/lib/theme';
 
@@ -37,6 +38,8 @@ type RecommendedProgram = {
   started?: boolean;
   /** Stored day to resume from on Continue. */
   current_day?: number | null;
+  /** Present when the list was loaded with include_active=1. */
+  is_active?: boolean;
 };
 
 type ProgramsResponse = { items: RecommendedProgram[] };
@@ -60,6 +63,13 @@ function withPinnedLast(items: RecommendedProgram[], pinId?: string): Recommende
   return [...items.filter((p) => p.id !== pinId), ...pinned];
 }
 
+/** Current pack first, so the one you're already on is visible. A pin still lands last. */
+function presentPrograms(items: RecommendedProgram[], pinId?: string): RecommendedProgram[] {
+  const active = items.filter((p) => p.is_active);
+  const rest = items.filter((p) => !p.is_active);
+  return withPinnedLast([...active, ...rest], pinId);
+}
+
 /**
  * Full-screen list of coach WOD programs ("Explore the full library" on Home).
  * Each pack can be made the active program (drives the daily WOD), or you can
@@ -70,7 +80,9 @@ export default function ProgramsScreen() {
   const router = useRouter();
   const { pin } = useLocalSearchParams<{ pin?: string }>();
   const pinId = typeof pin === 'string' && pin.length > 0 ? pin : undefined;
-  const listPath = pinId ? '/programs?include_active=1' : '/programs';
+  // Always include the active pack. The default list hides it, which is why
+  // the pack you're reviewing disappears from this screen.
+  const listPath = '/programs?include_active=1';
   const { width: windowWidth } = useWindowDimensions();
   const [programs, setPrograms] = useState<RecommendedProgram[]>([]);
   const [loading, setLoading] = useState(true);
@@ -90,7 +102,7 @@ export default function ProgramsScreen() {
     } else {
       const cached = getCached<ProgramsResponse>(listPath);
       if (cached) {
-        setPrograms(withPinnedLast(cached.items, pinId));
+        setPrograms(presentPrograms(cached.items, pinId));
         setLoading(false);
       }
     }
@@ -99,7 +111,9 @@ export default function ProgramsScreen() {
       setError(err);
     } else if (data) {
       setCached(listPath, data);
-      setPrograms(withPinnedLast(data.items ?? [], pinId));
+      const items = data.items ?? [];
+      setPrograms(presentPrograms(items, pinId));
+      prefetchRemoteImages(items.map((item) => item.coach_avatar_url));
     }
     setLoading(false);
     setRefreshing(false);
@@ -177,6 +191,9 @@ export default function ProgramsScreen() {
         ]}
         data={programs}
         keyExtractor={(p) => p.id}
+        initialNumToRender={2}
+        maxToRenderPerBatch={2}
+        windowSize={3}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -212,10 +229,9 @@ export default function ProgramsScreen() {
               <View style={styles.cardInner}>
                 <View style={[styles.heroWrap, { width: heroWidth, height: heroHeight }]}>
                   {hero ? (
-                    <Image
+                    <FadeImage
                       source={hero}
                       style={{ width: heroWidth, height: heroWidth }}
-                      resizeMode="cover"
                     />
                   ) : (
                     <View style={styles.heroPlaceholder}>
@@ -229,13 +245,19 @@ export default function ProgramsScreen() {
                   <Text style={styles.programTitle}>{item.title}</Text>
                 </View>
 
-                {item.started && typeof item.current_day === 'number' ? (
+                {item.is_active ? (
+                  <View style={styles.progressPill}>
+                    <Ionicons name="checkmark-circle" size={12} color={colors.accentLight} />
+                    <Text style={styles.progressPillText}>Current pack</Text>
+                  </View>
+                ) : item.started && typeof item.current_day === 'number' ? (
                   <View style={styles.progressPill}>
                     <Ionicons name="time-outline" size={12} color={colors.accentLight} />
                     <Text style={styles.progressPillText}>In progress · Day {item.current_day}</Text>
                   </View>
                 ) : null}
 
+                {item.is_active ? null : (
                 <TouchableOpacity
                   style={[styles.switchBtn, switching && styles.switchBtnDisabled]}
                   activeOpacity={0.85}
@@ -251,6 +273,7 @@ export default function ProgramsScreen() {
                     {item.started ? 'Resume this pack' : 'Make this my pack'}
                   </Text>
                 </TouchableOpacity>
+                )}
 
                 {item.day1_lesson_id ? (
                   <TouchableOpacity

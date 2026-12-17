@@ -1,6 +1,11 @@
 import type { ReactNode } from 'react';
 import { useEffect, useRef } from 'react';
-import { SUPERWALL_ENABLED, SUPERWALL_IOS_API_KEY } from '@/lib/superwall-config';
+import { isAskToBuyFailure, notifyAskToBuy } from '@/lib/ask-to-buy';
+import {
+  SUPERWALL_ENABLED,
+  SUPERWALL_IOS_API_KEY,
+  SUPERWALL_ONBOARDING_PLACEMENT,
+} from '@/lib/superwall-config';
 import { useAuth } from '@/lib/auth-context';
 import { analytics } from '@/lib/analytics';
 import {
@@ -17,8 +22,6 @@ import {
   extractPurchaseProductProps,
   loadLocalAttribution,
 } from '@/lib/purchase-analytics';
-import { SUPERWALL_ONBOARDING_PLACEMENT } from '@/lib/superwall-config';
-
 let SuperwallProvider: any = ({ children }: { children: ReactNode }) => <>{children}</>;
 let useSuperwallEvents: any = () => {};
 let useUser: any = () => ({ identify: async () => {}, signOut: async () => {} });
@@ -193,7 +196,11 @@ function SuperwallIdentitySync() {
 
 function SuperwallPurchaseSync() {
   const { refreshUserState, optimisticGrantAccess } = useAuth();
+  const { dismiss } = useSuperwall((s: any) => ({ dismiss: s.dismiss }));
   const transactionInFlight = useRef(false);
+  // Set only by Apple's "Needs parental approval" failure. While set, the
+  // ACTIVE status Apple sends once the parent approves counts as the purchase.
+  const askToBuyPending = useRef(false);
   const sawAppCloseDuringTransaction = useRef(false);
   // Track whether a trusted purchase happened within the current paywall session.
   // Reset on paywallOpen, set on trusted transactionComplete.
@@ -280,6 +287,14 @@ function SuperwallPurchaseSync() {
         sawAppCloseDuringTransaction.current = false;
       }
 
+      if (name === 'transactionFail' && isAskToBuyFailure(merged)) {
+        askToBuyPending.current = true;
+        // The waiting screen is a RN Modal, which renders behind Superwall's
+        // native paywall unless the paywall is closed first.
+        dismiss?.().catch(() => {});
+        notifyAskToBuy('pending');
+      }
+
       if (name === 'transactionFail' || name === 'transactionAbandon') {
         if (__DEV__) console.log('[Superwall][purchaseError]', name, summarizePurchaseError(merged));
         const product = extractPurchaseProductProps(merged);
@@ -319,6 +334,10 @@ function SuperwallPurchaseSync() {
         }
         if (trustedAppleSheetPurchase) {
           sessionPurchasedRef.current = true;
+          if (askToBuyPending.current) {
+            askToBuyPending.current = false;
+            notifyAskToBuy('approved');
+          }
           optimisticGrantAccess();
           emitTrustedPaywallPurchase({ originalTransactionId: oid, signedTransactionInfo: signedTx });
           const isSandbox = extractIsSandbox(merged, signedTx);
@@ -371,6 +390,16 @@ function SuperwallPurchaseSync() {
       if (status.status === 'ACTIVE') {
         const trustedAppleSheetPurchase = transactionInFlight.current && sawAppCloseDuringTransaction.current;
         if (trustedAppleSheetPurchase) {
+          optimisticGrantAccess();
+          emitTrustedPaywallPurchase();
+          refreshUserState().catch(() => {});
+        } else if (askToBuyPending.current) {
+          // Parent approved. Signup verifies the purchase with the server
+          // before onboarding completes.
+          askToBuyPending.current = false;
+          if (__DEV__) console.log('[Superwall][askToBuyApproved]');
+          notifyAskToBuy('approved');
+          dismiss?.().catch(() => {});
           optimisticGrantAccess();
           emitTrustedPaywallPurchase();
           refreshUserState().catch(() => {});

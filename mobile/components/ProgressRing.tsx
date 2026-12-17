@@ -235,11 +235,19 @@ export function ProgressRing({
           )}
           <View style={[StyleSheet.absoluteFill, styles.centerLabel]}>
             <Text style={[styles.pctText, { color: pctColor }]}>
-              {Math.round(isGain ? deltaEnd : pct)}%
+              {Math.round(isGain ? pct + deltaPct * arcProgress : pct)}%
             </Text>
             {hasDelta && (
               <Text
-                style={[styles.deltaText, { color: isAtFloor ? 'rgba(239,68,68,0.55)' : deltaColor, opacity: 1 - mergeProgress }]}
+                style={[
+                  styles.deltaText,
+                  {
+                    color: isAtFloor ? 'rgba(239,68,68,0.55)' : deltaColor,
+                    opacity: isGain
+                      ? Math.min(1, arcProgress * 3) * (1 - mergeProgress)
+                      : 1 - mergeProgress,
+                  },
+                ]}
                 numberOfLines={1}
               >
                 {deltaLabel}

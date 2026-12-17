@@ -1,8 +1,16 @@
 import { z } from "https://esm.sh/zod@3";
 
+// Optional per-word times. When present, the player lights each word as it is
+// spoken. Absent on older packs, which keep a plain card.
+const TimedTextWordSchema = z.object({
+  text: z.string().min(1),
+  start_s: z.number().min(0),
+}).strict();
+
 const TimedTextCueSchema = z.object({
   start_s: z.number().min(0),
   text: z.string().min(1),
+  words: z.array(TimedTextWordSchema).min(1).optional(),
 }).strict();
 
 // Haptic intensity fired at the start of a step or at a pattern offset.

@@ -66,7 +66,10 @@ type RegisterResult =
  *
  * Call this after the user enables the toggle or completes onboarding.
  */
-export async function registerForPushNotifications(): Promise<RegisterResult> {
+export async function registerForPushNotifications(options?: {
+  hour?: number;
+  minute?: number;
+}): Promise<RegisterResult> {
   const granted = await requestNotificationPermission();
   if (!granted) {
     return { ok: false, reason: 'permission_denied' };
@@ -91,9 +94,13 @@ export async function registerForPushNotifications(): Promise<RegisterResult> {
 
   const timezone = getDeviceTimezone();
 
+  const reminder = options?.hour != null && options.minute != null
+    ? { reminder_hour: options.hour, reminder_minute: options.minute }
+    : {};
+
   const { error } = await apiFetch('/push-tokens', {
     method: 'POST',
-    body: { expo_push_token: expoPushToken, timezone, platform: 'ios' },
+    body: { expo_push_token: expoPushToken, timezone, platform: 'ios', ...reminder },
   });
 
   if (error) {
@@ -112,10 +119,16 @@ export async function registerForPushNotifications(): Promise<RegisterResult> {
  * Does NOT revoke iOS notification permission (user controls that in Settings).
  * Returns an error string or null on success.
  */
-export async function disablePushReminders(userId: string): Promise<string | null> {
+export async function disablePushReminders(
+  userId: string,
+  options?: { clearTime?: boolean },
+): Promise<string | null> {
+  const update = options?.clearTime
+    ? { push_reminders_enabled: false, reminder_hour: null, reminder_minute: null }
+    : { push_reminders_enabled: false };
   const { error } = await supabase
     .from('profiles')
-    .update({ push_reminders_enabled: false })
+    .update(update)
     .eq('id', userId);
 
   return error ? error.message : null;

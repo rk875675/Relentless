@@ -1,8 +1,7 @@
-import { useCallback, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   FlatList,
-  Image,
   RefreshControl,
   StyleSheet,
   Text,
@@ -17,6 +16,9 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { apiFetch } from '@/lib/api';
 import { bustCache, getCached, setCached } from '@/lib/api-cache';
+import { prefetchRemoteImages } from '@/lib/prefetch-images';
+import { prefetchLessonDetail } from '@/lib/lesson-prefetch';
+import { useAuth } from '@/lib/auth-context';
 import { coachAvatarSource } from '@/lib/coach-photo';
 import { openCoachProfile, type PackCoach } from '@/lib/open-coach-profile';
 import { approxLessonMinutes } from '@/lib/approx-lesson-minutes';
@@ -24,6 +26,7 @@ import { HOME_PROGRAM_ANCHOR_HEADERS } from '@/lib/device-calendar';
 import { trackPackCtaClicked } from '@/lib/core-analytics';
 import { selectProgram } from '@/lib/switch-program';
 import { LessonListSkeleton } from '@/components/Skeleton';
+import { FadeImage } from '@/components/FadeImage';
 import { colors, spacing } from '@/lib/theme';
 
 type PackLesson = {
@@ -143,6 +146,59 @@ function currentLessonFromDetail(detail: PackDetail): PackLesson | undefined {
   return packLessons(detail).find((l) => l.is_current && !l.id.includes('-day-'));
 }
 
+type LessonRowProps = {
+  lesson: PackLesson;
+  playable: boolean;
+  onOpen: (lessonId: string) => void;
+};
+
+const LessonRow = memo(function LessonRow({ lesson, playable, onOpen }: LessonRowProps) {
+  const mins = approxLessonMinutes(lesson.duration_seconds);
+  return (
+    <TouchableOpacity
+      style={[
+        styles.lessonCard,
+        lesson.is_current && styles.lessonCardCurrent,
+        !playable && styles.lessonCardLocked,
+      ]}
+      activeOpacity={playable ? 0.8 : 1}
+      disabled={!playable}
+      onPress={() => {
+        if (!playable) return;
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        onOpen(lesson.id);
+      }}
+    >
+      <View style={styles.lessonLeft}>
+        <View
+          style={[
+            styles.lessonStatus,
+            lesson.completed && styles.lessonStatusDone,
+            lesson.is_current && !lesson.completed && styles.lessonStatusCurrent,
+          ]}
+        >
+          {lesson.completed ? (
+            <Ionicons name="checkmark" size={14} color={colors.accentLight} />
+          ) : lesson.is_current ? (
+            <Ionicons name="play" size={12} color={colors.accentLight} />
+          ) : (
+            <Ionicons name="lock-closed" size={12} color={colors.textMuted} />
+          )}
+        </View>
+        <View style={styles.lessonText}>
+          <Text style={styles.lessonTitle} numberOfLines={2}>{lesson.title}</Text>
+          <Text style={styles.lessonDay}>Day {lesson.day}</Text>
+        </View>
+      </View>
+      {lesson.duration_seconds > 0 ? (
+        <View style={styles.lessonDurationPill}>
+          <Text style={styles.lessonDurationText}>{mins} min</Text>
+        </View>
+      ) : null}
+    </TouchableOpacity>
+  );
+});
+
 function isPackDetailResponse(data: unknown): data is PackDetail {
   if (!data || typeof data !== 'object') return false;
   const row = data as Record<string, unknown>;
@@ -203,6 +259,7 @@ async function fetchPackDetailFallback(programId: string): Promise<PackDetail | 
 export default function PackDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { session } = useAuth();
   const { width: windowWidth } = useWindowDimensions();
   const [detail, setDetail] = useState<PackDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -257,6 +314,13 @@ export default function PackDetailScreen() {
       void fetchDetail();
     }, [fetchDetail]),
   );
+
+  useEffect(() => {
+    if (!detail) return;
+    prefetchRemoteImages([detail.cover_image, detail.coach_avatar_url]);
+    const current = currentLessonFromDetail(detail);
+    if (session?.user?.id && current) prefetchLessonDetail(session.user.id, current.id);
+  }, [detail, session?.user?.id]);
 
   const applySwitch = useCallback(
     async (mode: 'continue' | 'restart', action: 'activate' | 'continue' | 'restart') => {
@@ -439,54 +503,17 @@ export default function PackDetailScreen() {
     );
   };
 
-  const renderLesson = (lesson: PackLesson) => {
-    const mins = approxLessonMinutes(lesson.duration_seconds);
-    const playable = detail ? lessonIsPlayable(lesson, detail) : false;
+  const openLesson = useCallback((lessonId: string) => {
+    router.push(`/lesson/${lessonId}` as any);
+  }, [router]);
 
-    return (
-      <TouchableOpacity
-        style={[
-          styles.lessonCard,
-          lesson.is_current && styles.lessonCardCurrent,
-          !playable && styles.lessonCardLocked,
-        ]}
-        activeOpacity={playable ? 0.8 : 1}
-        disabled={!playable}
-        onPress={() => {
-          if (!playable) return;
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-          router.push(`/lesson/${lesson.id}` as any);
-        }}
-      >
-        <View style={styles.lessonLeft}>
-          <View
-            style={[
-              styles.lessonStatus,
-              lesson.completed && styles.lessonStatusDone,
-              lesson.is_current && !lesson.completed && styles.lessonStatusCurrent,
-            ]}
-          >
-            {lesson.completed ? (
-              <Ionicons name="checkmark" size={14} color={colors.accentLight} />
-            ) : lesson.is_current ? (
-              <Ionicons name="play" size={12} color={colors.accentLight} />
-            ) : (
-              <Ionicons name="lock-closed" size={12} color={colors.textMuted} />
-            )}
-          </View>
-          <View style={styles.lessonText}>
-            <Text style={styles.lessonTitle} numberOfLines={2}>{lesson.title}</Text>
-            <Text style={styles.lessonDay}>Day {lesson.day}</Text>
-          </View>
-        </View>
-        {lesson.duration_seconds > 0 ? (
-          <View style={styles.lessonDurationPill}>
-            <Text style={styles.lessonDurationText}>{mins} min</Text>
-          </View>
-        ) : null}
-      </TouchableOpacity>
-    );
-  };
+  const renderLesson = useCallback(({ item }: { item: PackLesson }) => (
+    <LessonRow
+      lesson={item}
+      playable={detail ? lessonIsPlayable(item, detail) : false}
+      onOpen={openLesson}
+    />
+  ), [detail, openLesson]);
 
   const lessons = detail ? packLessons(detail) : [];
 
@@ -505,10 +532,9 @@ export default function PackDetailScreen() {
         onPress={() => openCoachProfile(router, detail.coach)}
       >
         {packImageSource(detail) ? (
-          <Image
+          <FadeImage
             source={packImageSource(detail)!}
             style={{ width: heroWidth, height: heroWidth }}
-            resizeMode="cover"
           />
         ) : (
           <View style={styles.heroPlaceholder}>
@@ -565,6 +591,9 @@ export default function PackDetailScreen() {
         ]}
         data={lessons}
         keyExtractor={(item) => item.id}
+        initialNumToRender={10}
+        maxToRenderPerBatch={8}
+        windowSize={7}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -587,7 +616,7 @@ export default function PackDetailScreen() {
             <Text style={styles.emptyText}>No lessons in this pack yet.</Text>
           )
         }
-        renderItem={({ item }) => renderLesson(item)}
+        renderItem={renderLesson}
       />
     </>
   );

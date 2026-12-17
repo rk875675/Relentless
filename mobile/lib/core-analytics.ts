@@ -223,6 +223,22 @@ export function trackPushPermissionDenied(
   captureCoreEvent('push_permission_denied', properties);
 }
 
+export function trackPushPromptDismissed(
+  properties: CoreProps & { source: 'home_prompt' },
+): void {
+  captureCoreEvent('push_prompt_dismissed', properties);
+}
+
+export function trackPushOpened(
+  properties: CoreProps & {
+    template_key: string | null;
+    slot: string | null;
+    lesson_id: string | null;
+  },
+): void {
+  captureCoreEvent('push_opened', properties);
+}
+
 /** Tab navigation */
 export function trackTabSwitched(
   properties: CoreProps & { tab_name: 'home' | 'library' | 'profile' },

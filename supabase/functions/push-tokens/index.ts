@@ -12,7 +12,12 @@ const BodySchema = z.object({
   expo_push_token: z.string().min(1).max(256),
   timezone: z.string().min(1).max(64),
   platform: z.enum(["ios", "android"]).optional().default("ios"),
-}).strict();
+  reminder_hour: z.number().int().min(0).max(23).optional(),
+  reminder_minute: z.number().int().min(0).max(59).optional(),
+}).strict().refine(
+  (value) => (value.reminder_hour == null) === (value.reminder_minute == null),
+  { message: "reminder_hour and reminder_minute are set together" },
+);
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -47,7 +52,7 @@ Deno.serve(async (req) => {
     );
   }
 
-  const { expo_push_token, timezone, platform } = parsed.data;
+  const { expo_push_token, timezone, platform, reminder_hour, reminder_minute } = parsed.data;
   const now = new Date().toISOString();
 
   // Upsert the token row, resetting disabled_at so a re-registered token is
@@ -77,9 +82,19 @@ Deno.serve(async (req) => {
   }
 
   // Enable reminders on the profile now that we have a valid token.
+  const profileUpdate: {
+    push_reminders_enabled: boolean;
+    reminder_hour?: number;
+    reminder_minute?: number;
+  } = { push_reminders_enabled: true };
+  if (reminder_hour != null && reminder_minute != null) {
+    profileUpdate.reminder_hour = reminder_hour;
+    profileUpdate.reminder_minute = reminder_minute;
+  }
+
   const { error: profileError } = await supabase
     .from("profiles")
-    .update({ push_reminders_enabled: true })
+    .update(profileUpdate)
     .eq("id", auth.userId);
 
   if (profileError) {
