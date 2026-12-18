@@ -19,7 +19,6 @@ export function PhrasesStep({ phrases, selected, onToggle, onContinue, required 
     <StepLayout
       title="Which sounds most like you?"
       subtitle="[Pick 1 or 2]"
-      align="top"
       footer={<PrimaryButton label="Continue" onPress={onContinue} disabled={required && selected.length === 0} />}
     >
       <View style={stepStyles.group}>

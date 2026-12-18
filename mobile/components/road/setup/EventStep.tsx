@@ -38,7 +38,6 @@ export function EventStep({
   return (
     <StepLayout
       title="What do you run?"
-      align="top"
       footer={<PrimaryButton label="Continue" onPress={onContinue} disabled={!event || notDistanceBusy} />}
     >
       <View style={stepStyles.group}>

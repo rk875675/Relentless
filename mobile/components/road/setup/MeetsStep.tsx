@@ -52,7 +52,6 @@ export function MeetsStep({ meets, onChange, onContinue, onSkip }: Props) {
   return (
     <StepLayout
       title="Meets & races"
-      align="top"
       footer={
         <>
           <PrimaryButton label="Continue" onPress={onContinue} disabled={meets.length === 0} />

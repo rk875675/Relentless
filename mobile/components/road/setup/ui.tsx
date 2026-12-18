@@ -22,18 +22,19 @@ type LayoutProps = {
   subtitle?: string;
   children?: ReactNode;
   footer?: ReactNode;
-  /** 'center' = intake style (short content centered). 'top' = sport-selection style, for lists that grow. */
-  align?: 'center' | 'top';
 };
 
-/** Body (scrolls only when it must) + pinned footer. The flow supplies the progress bar and the transition wrapper. */
-export function StepLayout({ title, subtitle, children, footer, align = 'center' }: LayoutProps) {
+/**
+ * Body + pinned footer. Every question is vertically centered like the intake; the body scrolls only
+ * when it outgrows the screen. The flow supplies the progress bar and the transition wrapper.
+ */
+export function StepLayout({ title, subtitle, children, footer }: LayoutProps) {
   return (
     <View style={styles.inner}>
       <View style={styles.topSection}>
         <ScrollView
           style={styles.flex}
-          contentContainerStyle={[styles.scroll, align === 'center' ? styles.scrollCenter : styles.scrollTop]}
+          contentContainerStyle={[styles.scroll, styles.scrollCenter]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
@@ -131,7 +132,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   scroll: { flexGrow: 1 },
   scrollCenter: { justifyContent: 'center', paddingVertical: spacing.sm },
-  scrollTop: { justifyContent: 'flex-start', paddingTop: spacing.md, paddingBottom: spacing.md },
   title: {
     fontSize: 26,
     fontWeight: '800',

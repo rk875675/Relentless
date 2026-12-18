@@ -18,7 +18,6 @@ export function WeakestStep({ areas, selected, onToggle, onContinue }: Props) {
     <StepLayout
       title="Which are you weakest at?"
       subtitle="[Pick up to 2]"
-      align="top"
       footer={<PrimaryButton label="Continue" onPress={onContinue} />}
     >
       {areas
