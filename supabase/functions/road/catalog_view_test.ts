@@ -22,8 +22,8 @@ Deno.test("catalog: areas, phrases, topics, hidden topics, eval", () => {
   assertEquals(c.areas.map((a) => [a.key, a.label]), [
     ["before_races", "Before races"],
     ["during_races", "During races"],
-    ["believing", "Believing in myself"],
-    ["training_life", "Training and everyday life"],
+    ["believing", "Confidence"],
+    ["training_life", "Training"],
   ]);
   assertEquals(c.areas.map((a) => a.topics), AREAS.map((a) => [...a[1]]));
   assertEquals(c.phrases.length, STRUGGLES.length);
@@ -41,7 +41,8 @@ Deno.test("catalog: every topic is in exactly one area", () => {
   for (const t of SUBJECTS) assertEquals(areaOfSubject(t) !== null, true, t);
   assertEquals(areaOfSubject("Core"), null);
   assertEquals(areaOfSubject("Nerves"), { key: "before_races", label: "Before races" });
-  assertEquals(areaOfSubject("Mindfulness"), { key: "training_life", label: "Training and everyday life" });
+  assertEquals(areaOfSubject("Mindfulness"), { key: "training_life", label: "Training" });
+  assertEquals(areaOfSubject("Confidence"), { key: "believing", label: "Confidence" });
 });
 
 Deno.test("catalog: isEventOfGroup", () => {

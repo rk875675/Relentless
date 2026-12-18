@@ -31,12 +31,23 @@ const AREA_KEY_BY_LABEL: Readonly<Record<string, StruggleArea>> = {
   "Training and everyday life": "training_life",
 };
 
+/** What the app shows for each area (the engine's own AREAS labels are unchanged). */
+const AREA_DISPLAY_LABEL: Readonly<Record<StruggleArea, string>> = {
+  before_races: "Before races",
+  during_races: "During races",
+  believing: "Confidence",
+  training_life: "Training",
+};
+
 export const ADULT_HIDDEN_TOPICS: readonly string[] = ["Student-Athlete Balance"];
 
-/** The area (key + label) a topic belongs to; null for Core or an unknown subject. */
+/** The area (key + display label) a topic belongs to; null for Core or an unknown subject. */
 export function areaOfSubject(subject: string): { key: StruggleArea; label: string } | null {
   for (const [label, topics] of AREAS) {
-    if (topics.includes(subject)) return { key: AREA_KEY_BY_LABEL[label], label };
+    if (topics.includes(subject)) {
+      const key = AREA_KEY_BY_LABEL[label];
+      return { key, label: AREA_DISPLAY_LABEL[key] };
+    }
   }
   return null;
 }
@@ -44,7 +55,10 @@ export function areaOfSubject(subject: string): { key: StruggleArea; label: stri
 export function buildCatalog(): RoadCatalog {
   return {
     event_groups: EVENT_GROUPS.map((g) => ({ key: g.key, label: g.label, events: [...g.events] })),
-    areas: AREAS.map(([label, topics]) => ({ key: AREA_KEY_BY_LABEL[label], label, topics: [...topics] })),
+    areas: AREAS.map(([label, topics]) => {
+      const key = AREA_KEY_BY_LABEL[label];
+      return { key, label: AREA_DISPLAY_LABEL[key], topics: [...topics] };
+    }),
     phrases: STRUGGLES.map(([text, topic]) => ({ text, topic })),
     topics: [...SUBJECTS],
     adult_hidden_topics: [...ADULT_HIDDEN_TOPICS],

@@ -443,7 +443,7 @@ Deno.test("active: toolkit groups finished lessons by topic in Zoe's order, Core
   const r = active(s, addDays(MON, 3));
   assertEquals(r.toolkit.map((g) => g.topic), ["Goals", "Nerves", "Core"]);
   const goals = r.toolkit[0];
-  assertEquals(goals.area, "Training and everyday life");
+  assertEquals(goals.area, "Training");
   assertEquals(goals.color, "cream");
   assertEquals(goals.lessons, [
     { id: "lesson-11", number: 11, title: "Row title 11", last_done: addDays(MON, 3) },

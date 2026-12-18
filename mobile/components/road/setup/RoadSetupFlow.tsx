@@ -1,8 +1,8 @@
 // One component for every road setup path (docs/PRD_zoe_road.md sections 2 and 3):
-//   onboarding: meet_zoe -> event -> level -> health -> area -> phrases -> weakest -> meets -> personalizing (4 R Score pop-ups) -> zoom? -> plan
-//   migrated:   intro -> meet_zoe -> event -> level -> health -> area -> phrases -> weakest -> meets -> personalizing -> zoom? -> plan
+//   onboarding: meet_zoe -> event -> level -> health -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing (4 R Score pop-ups) -> zoom? -> plan
+//   migrated:   intro -> meet_zoe -> event -> level -> health -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing -> zoom? -> plan
 //               (Track & Field prompt: event -> intro -> meet_zoe -> level -> ...)
-//   switched:   meet_zoe -> event -> level -> health -> area -> phrases -> weakest -> meets -> personalizing -> zoom? -> plan
+//   switched:   meet_zoe -> event -> level -> health -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing -> zoom? -> plan
 // Look, progress bar, animations and back handling follow app/(onboarding)/onboarding-intake.tsx.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -36,6 +36,7 @@ import { MeetZoeStep } from './MeetZoeStep';
 import { PersonalizingStep } from './PersonalizingStep';
 import { PhrasesStep, MAX_PHRASES } from './PhrasesStep';
 import { PlanStep } from './PlanStep';
+import { WeakAreasStep, MAX_WEAK_AREAS } from './WeakAreasStep';
 import { WeakestStep, MAX_WEAK_TOPICS } from './WeakestStep';
 import { ZoomStep } from './ZoomStep';
 import { usePreview } from './usePreview';
@@ -66,6 +67,7 @@ function buildSequence(opts: {
     'health',
     'area',
     'phrases',
+    'weak_areas',
     'weakest',
     'meets',
     'personalizing',
@@ -114,6 +116,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [draft, setDraft] = useState<RoadDraft>(EMPTY_ROAD_DRAFT);
+  /** The two areas picked on "Which are you weakest at?". UI-only: never sent to the server, so Back restores them. */
+  const [weakAreas, setWeakAreas] = useState<StruggleArea[]>([]);
   const [screen, setScreen] = useState<string>(initialScreen);
   const [restored, setRestored] = useState(mode !== 'onboarding');
   const [eventBusy, setEventBusy] = useState(false);
@@ -160,7 +164,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
       if (cancelled) return;
       if (saved) {
         setDraft(saved.draft);
-        setScreen(saved.screen);
+        // Picked areas are not saved: an older (or restarted) "weakest" step has none, so it starts at the areas page.
+        setScreen(saved.screen === 'weakest' ? 'weak_areas' : saved.screen);
       }
       setRestored(true);
     });
@@ -189,6 +194,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
   indexRef.current = index;
   const sequenceRef = useRef(sequence);
   sequenceRef.current = sequence;
+  const weakAreasRef = useRef(weakAreas);
+  weakAreasRef.current = weakAreas;
 
   // Resume: remember where the athlete is (onboarding only, it is the one pre-signup flow).
   useEffect(() => {
@@ -244,6 +251,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
       let target = indexRef.current - 1;
       // Going back never replays the zoom animation or the personalizing screen.
       while (isTransient(seq[target]) && target > 0) target -= 1;
+      // Picked areas are not saved across a restart; without them the topics page has nothing to show.
+      if (seq[target] === 'weakest' && weakAreasRef.current.length === 0) target = Math.max(0, target - 1);
       setScreen(seq[target] ?? seq[0]);
     });
   }, [slideOut]);
@@ -334,6 +343,20 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
         .filter((t): t is string => typeof t === 'string');
       return { ...d, phrase_texts: texts, struggles: uniq(topics) };
     });
+  };
+
+  const toggleWeakArea = (area: StruggleArea) => {
+    if (!catalog) return;
+    const next = weakAreas.includes(area)
+      ? weakAreas.filter((a) => a !== area)
+      : weakAreas.length >= MAX_WEAK_AREAS
+        ? weakAreas
+        : [...weakAreas, area];
+    if (next === weakAreas) return;
+    setWeakAreas(next);
+    // Weak topics that no longer belong to a picked area are dropped.
+    const allowed = new Set(catalog.areas.filter((a) => next.includes(a.key)).flatMap((a) => a.topics));
+    setDraft((d) => ({ ...d, weak_topics: d.weak_topics.filter((t) => allowed.has(t)) }));
   };
 
   const toggleWeak = (topic: string) => {
@@ -459,8 +482,12 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
           />
         );
       }
+      case 'weak_areas':
+        return (
+          <WeakAreasStep areas={catalog.areas} selected={weakAreas} onToggle={toggleWeakArea} onContinue={goNext} />
+        );
       case 'weakest': {
-        const areas = catalog.areas.map((a) => ({ ...a, topics: a.topics.filter((t) => !hiddenTopics.has(t)) }));
+        const areas = catalog.areas.filter((a) => weakAreas.includes(a.key)).map((a) => ({ ...a, topics: a.topics.filter((t) => !hiddenTopics.has(t)) }));
         return <WeakestStep areas={areas} selected={draft.weak_topics} onToggle={toggleWeak} onContinue={goNext} />;
       }
       case 'meets':

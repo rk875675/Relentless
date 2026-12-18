@@ -4,7 +4,7 @@ import type { AreaOption } from '@/lib/road/types';
 import { OptionButton, PrimaryButton, StepLayout, stepStyles } from './ui';
 
 type Props = {
-  /** Areas with their topics, adult-hidden topics already removed for adults. */
+  /** Only the two areas picked on the previous page, with their topics (adult-hidden topics already removed for adults). */
   areas: AreaOption[];
   selected: string[];
   onToggle: (topic: string) => void;
@@ -16,7 +16,7 @@ export const MAX_WEAK_TOPICS = 2;
 export function WeakestStep({ areas, selected, onToggle, onContinue }: Props) {
   return (
     <StepLayout
-      title="Which are you weakest at?"
+      title="[Which of these are you weakest at?]"
       subtitle="[Pick up to 2]"
       footer={<PrimaryButton label="Continue" onPress={onContinue} />}
     >
