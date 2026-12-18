@@ -153,7 +153,7 @@ export function buildSetupAnswers(draft: RoadDraft, mode: SetupRequest['mode']):
     health: draft.health,
     struggle_area: draft.struggle_area,
     struggles: draft.struggles.slice(0, 2),
-    weak_topics: draft.weak_topics.slice(0, 2),
+    weak_topics: draft.weak_topics.slice(0, 3),
     eval: hasEval ? draft.eval : null,
     meets: draft.meets.slice(0, 20),
   };

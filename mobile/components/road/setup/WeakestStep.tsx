@@ -1,7 +1,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { colors, spacing } from '@/lib/theme';
 import type { AreaOption } from '@/lib/road/types';
-import { OptionButton, PrimaryButton, StepLayout, stepStyles } from './ui';
+import { ChipButton, PrimaryButton, StepLayout, stepStyles } from './ui';
 
 type Props = {
   /** Only the two areas picked on the previous page, with their topics (adult-hidden topics already removed for adults). */
@@ -11,13 +11,14 @@ type Props = {
   onContinue: () => void;
 };
 
-export const MAX_WEAK_TOPICS = 2;
+export const MAX_WEAK_TOPICS = 3;
 
+/** Two areas of up to 4 topics each: a two-column chip grid per area so the page fits without scrolling. */
 export function WeakestStep({ areas, selected, onToggle, onContinue }: Props) {
   return (
     <StepLayout
       title="[Which of these are you weakest at?]"
-      subtitle="[Pick up to 2]"
+      subtitle="[Pick up to 3]"
       footer={<PrimaryButton label="Continue" onPress={onContinue} />}
     >
       {areas
@@ -25,9 +26,9 @@ export function WeakestStep({ areas, selected, onToggle, onContinue }: Props) {
         .map((area, index) => (
           <View key={area.key}>
             <Text style={[styles.areaLabel, index === 0 && styles.areaLabelFirst]}>{area.label}</Text>
-            <View style={stepStyles.group}>
+            <View style={stepStyles.chipGrid}>
               {area.topics.map((topic) => (
-                <OptionButton key={`${area.key}:${topic}`} label={topic} selected={selected.includes(topic)} onPress={() => onToggle(topic)} />
+                <ChipButton key={`${area.key}:${topic}`} label={topic} selected={selected.includes(topic)} onPress={() => onToggle(topic)} />
               ))}
             </View>
           </View>

@@ -2,7 +2,7 @@
 // app/(onboarding)/onboarding-intake.tsx (layout, type, option rows, Continue button) and
 // app/(onboarding)/sport-selection.tsx (title + hint for long lists):
 //   inner      flex 1, space-between, paddingHorizontal spacing.xl
-//   topSection flex 1, content centered (long lists scroll)
+//   topSection flex 1, content centered and fixed (scrolls only as a safety net when it cannot fit)
 //   title      26 / 800 / lineHeight 36, centered, marginBottom spacing.xl (lineHeight 34 + marginBottom spacing.sm with a hint)
 //   hint       13 / 600 / colors.textMuted, centered, marginBottom spacing.lg
 //   option     border 1 colors.border, radius 12, paddingVertical 16, centered 16 / 600 textSecondary, gap 12
@@ -10,7 +10,7 @@
 //   button     bg accent, radius 12, paddingVertical 16, 16 / 700 white, disabled opacity 0.4, bottom paddingBottom spacing.xl
 //   haptics    selectionAsync on option tap, impactAsync(Light) on Continue
 
-import { type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing } from '@/lib/theme';
@@ -25,18 +25,28 @@ type LayoutProps = {
 };
 
 /**
- * Body + pinned footer. Every question is vertically centered like the intake; the body scrolls only
- * when it outgrows the screen. The flow supplies the progress bar and the transition wrapper.
+ * Body + pinned footer. Every question is a fixed, vertically centered body: no scrolling and no bounce,
+ * so the answer choices never move. Only as a safety net (very small phones, long meet lists) does the body
+ * fall back to scrolling, and only when the measured content is taller than the space it has.
+ * The flow supplies the progress bar and the transition wrapper.
  */
 export function StepLayout({ title, subtitle, children, footer }: LayoutProps) {
+  const [available, setAvailable] = useState(0);
+  const [content, setContent] = useState(0);
+  const overflows = available > 0 && content > available + 1;
   return (
     <View style={styles.inner}>
-      <View style={styles.topSection}>
+      <View style={styles.topSection} onLayout={(e) => setAvailable(e.nativeEvent.layout.height)}>
         <ScrollView
           style={styles.flex}
           contentContainerStyle={[styles.scroll, styles.scrollCenter]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          scrollEnabled={overflows}
+          bounces={false}
+          alwaysBounceVertical={false}
+          overScrollMode="never"
+          onContentSizeChange={(_w, h) => setContent(h)}
         >
           {title ? <Text style={[styles.title, subtitle ? styles.titleWithHint : null]}>{title}</Text> : null}
           {subtitle ? <Text style={styles.hint}>{subtitle}</Text> : null}
@@ -103,6 +113,23 @@ export function OptionButton({ label, selected, onPress }: OptionProps) {
   );
 }
 
+/** Compact two-column choice: the exact chip of the "What do you run?" sub-events (EventStep). Wraps long labels. */
+export function ChipButton({ label, selected, onPress }: OptionProps) {
+  return (
+    <TouchableOpacity
+      style={[styles.chip, selected && styles.chipSelected]}
+      onPress={() => {
+        Haptics.selectionAsync();
+        onPress();
+      }}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+    >
+      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
 export function ErrorNote({ message }: { message: string }) {
   return <Text style={styles.error}>{message}</Text>;
 }
@@ -110,6 +137,8 @@ export function ErrorNote({ message }: { message: string }) {
 export const stepStyles = StyleSheet.create({
   /** The intake option list: `options: { gap: 12 }`. */
   group: { gap: 12 },
+  /** Wrapping container for `ChipButton`s (EventStep's sub-event grid). */
+  chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   sectionLabel: {
     fontSize: 13,
     fontWeight: '700',
@@ -172,5 +201,20 @@ const styles = StyleSheet.create({
   optionActive: { borderColor: colors.accent, backgroundColor: colors.accentSubtle },
   optionText: { fontSize: 16, fontWeight: '600', color: colors.textSecondary, textAlign: 'center' },
   optionTextActive: { color: colors.accentLight },
+  chip: {
+    width: '48.5%',
+    flexGrow: 1,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipSelected: { borderColor: colors.accent, backgroundColor: colors.accentSubtle },
+  chipText: { fontSize: 15, fontWeight: '600', color: colors.textSecondary, textAlign: 'center' },
+  chipTextSelected: { color: colors.accentLight },
   error: { fontSize: 14, color: colors.error, textAlign: 'center', marginTop: spacing.sm },
 });

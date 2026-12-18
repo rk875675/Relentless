@@ -148,6 +148,30 @@ Deno.test("engineProfileOf: maps rows to the engine profile", () => {
   assertEquals(engineProfileOf(profile({ hard_days: null })).hardDays, []);
 });
 
+Deno.test("three weak topics all rate 1 and move ahead of every non-weak topic in Zoe's order", () => {
+  const weak = ["Identity", "Visualization", "Mindfulness"]; // the last three catalog topics
+  const orderFor = (weak_topics: string[]) =>
+    buildRoad({
+      startDate: MON,
+      today: MON,
+      through: addDays(MON, 7),
+      profile: engineProfileOf(profile({ weak_topics })),
+      meets: [],
+      bigMeetId: null,
+      badRaceMeetIds: [],
+      completions: [],
+    }).order;
+  assertEquals(engineProfileOf(profile({ weak_topics: weak })).ratings, { Identity: 1, Visualization: 1, Mindfulness: 1 });
+  const base = orderFor([]);
+  const order = orderFor(weak);
+  assertEquals(order.slice(0, 3), weak); // ties keep catalog order
+  const rest = order.slice(3);
+  assertEquals(rest, base.filter((t) => !weak.includes(t))); // the others keep their relative order
+  for (const t of weak) assert(order.indexOf(t) < Math.min(...rest.map((r) => order.indexOf(r))), t);
+  // the same set of topics, nothing dropped or duplicated
+  assertEquals([...order].sort(), [...base].sort());
+});
+
 // ---------------------------------------------------------------------------
 // Lesson cards
 // ---------------------------------------------------------------------------

@@ -32,6 +32,8 @@ const FreeTextSchema = z
 
 const TopicSchema = z.string().refine((t) => SUBJECTS.includes(t), "Unknown topic");
 const TopicListSchema = z.array(TopicSchema).max(2);
+/** "Which of these are you weakest at?" allows up to 3. */
+const WeakTopicListSchema = z.array(TopicSchema).max(3);
 
 const HardDaysSchema = z
   .array(z.number().int().min(0).max(6))
@@ -64,7 +66,7 @@ export const SetupAnswersSchema = z
     health: HealthSchema.nullable(),
     struggle_area: StruggleAreaSchema.nullable(),
     struggles: TopicListSchema,
-    weak_topics: TopicListSchema,
+    weak_topics: WeakTopicListSchema,
     eval: EvalSchema,
     meets: z.array(MeetInputSchema).max(20),
   })

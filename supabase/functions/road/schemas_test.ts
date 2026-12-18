@@ -90,14 +90,16 @@ Deno.test("SetupRequest: event must be one of its group's events", () => {
   assert(!ok(SetupRequestSchema, { mode: "onboarding", answers: { ...ANSWERS, event_group: "for_the_love", event: "Marathon" } }));
 });
 
-Deno.test("SetupRequest: topics must be real, at most 2 each", () => {
+Deno.test("SetupRequest: topics must be real; struggles at most 2, weak_topics at most 3", () => {
   const with_ = (over: Record<string, unknown>) => ({ mode: "onboarding", answers: { ...ANSWERS, ...over } });
   assert(ok(SetupRequestSchema, with_({ struggles: ["Nerves", "Goals"] })));
   assert(!ok(SetupRequestSchema, with_({ struggles: ["Nerves", "Goals", "Identity"] })));
   assert(!ok(SetupRequestSchema, with_({ struggles: ["Not a topic"] })));
   assert(!ok(SetupRequestSchema, with_({ struggles: ["nerves"] }))); // exact names only
   assert(!ok(SetupRequestSchema, with_({ weak_topics: ["Core"] })));
-  assert(!ok(SetupRequestSchema, with_({ weak_topics: ["Goals", "Identity", "Nerves"] })));
+  assert(ok(SetupRequestSchema, with_({ weak_topics: ["Goals", "Identity", "Nerves"] })));
+  assert(!ok(SetupRequestSchema, with_({ weak_topics: ["Goals", "Identity", "Nerves", "Confidence"] })));
+  assert(!ok(SetupRequestSchema, with_({ weak_topics: ["Goals", "Identity", "Not a topic"] })));
   assert(ok(SetupRequestSchema, with_({ weak_topics: [] })));
   assert(ok(SetupRequestSchema, with_({ struggles: ["Student-Athlete Balance"] }))); // stripped for adults server-side
 });

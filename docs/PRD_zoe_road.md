@@ -30,7 +30,9 @@ Unchanged for everyone: Welcome → 3 intake questions → "You have untapped po
 
 Then a new branch screen, **What's your sport?**:
 - "Distance running" → the road onboarding below.
-- "Something else" → today's flow continues unchanged (MAC teaser, Grant, sport selection, paywall).
+- "Other" → today's flow continues unchanged (MAC teaser, Grant, sport selection, paywall).
+
+Every road question page matches today's intake: vertically centered, fixed in place (no scrolling or bounce on a normal phone), a Continue button, the same transitions.
 
 Road onboarding (Zoe first):
 1. **Meet Zoe** (mockup): photo, "Zoe Frank", rows Degree `[Degree]`, Running `[Running background]`, From `[Personal detail]`. Button "Start this road". Bracketed values stay placeholders until Zoe supplies them.
@@ -40,12 +42,13 @@ Road onboarding (Zoe first):
    - Marathon and beyond: Half marathon, Marathon, Ultra, Trail
    - For the love of it: Run club, Fitness, A first 5K, Coming back
    - **Default (review)**: sub-events for the three groups other than Track distance come from the handoff brief, not the final mockup.
-3. **Quick intake**: "What level?" (High school / College / Adult); "Are you healthy right now?" (Healthy / Injured / coming back).
-4. **Performance profile**: R Score questions (Section 6) → "Where is it hardest for you?" (one of the 4 areas) → "Which sounds most like you?" (pick 1–2 of Zoe's phrases for that area; adults never see the balance line) → "Which are you weakest at?" (pick 1–2 topics grouped by area, can be left empty).
+3. **Quick intake**, one question per page: "What level?" (High school / College / Adult); "Are you healthy right now?" (Healthy / Injured / coming back).
+4. **Performance profile**: "Where is it hardest for you?" (one of the 4 areas, shown as Before races, During races, Confidence, Training) → "Which sounds most like you?" (pick 1–2 of Zoe's phrases for that area; adults never see the balance line) → "Which are you weakest at?" (pick exactly 2 areas) → "[Which of these are you weakest at?]" (up to 3 topics from those two areas, can be left empty; each weak topic moves ahead in Zoe's order).
 5. **Meets & races** (mockup): list, "Add a meet or race", Continue, "Skip for now". Add form: kind (Meet/race or Time trial), date (required), name (optional).
-6. **First-meet zoom** (only if a meet or time trial was added): the road zooms in to the first meet ("This is your first meet" placeholder), shows it calibrating, then zooms back. Skipped when there are no meets.
-7. **Here's your plan**: performance profile summary, R Score ring, first meet and days to it, the road to the first meet. Copy is placeholder. Continue → today's paywall.
-8. Paywall and signup are today's screens, untouched. After signup the road answers are sent to the server (same pattern as Grant's journal answer today) and the athlete lands on the Road.
+6. **Personalizing your road**: progress rows modeled on the Bytepal reference; the 4 R Score questions (Section 6) appear one at a time as pop-up interrupts.
+7. **First-meet zoom** (only if a meet or time trial was added): the athlete's own course scene opens zoomed in on the first meet ("This is your first meet" placeholder), calibrates, then pulls back. Skipped when there are no meets.
+8. **Here's your plan**, result first: "R Score X → Y by <first meet date>" with a projected-progress chart (the app's real lesson scoring, assuming a lesson every day), then cards for the road, focus, race week, every week, and fit. Copy is placeholder. Continue → today's paywall.
+9. Paywall and signup are today's screens, untouched. After signup the road answers are sent to the server (same pattern as Grant's journal answer today) and the athlete lands on the Road.
 
 Stored on the server after signup: everything above. `profiles.sport` is set to "Distance running · <event>" (**Default (review)**).
 

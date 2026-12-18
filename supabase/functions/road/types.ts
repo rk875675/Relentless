@@ -192,7 +192,7 @@ export interface SetupAnswers {
   health: Health | null;
   struggle_area: StruggleArea | null;
   struggles: string[]; // up to 2 topic names
-  weak_topics: string[]; // up to 2 topic names
+  weak_topics: string[]; // up to 3 topic names
   eval: Record<string, number> | null; // R Score answers; ignored for migrated/switched
   meets: MeetInput[]; // up to 20
 }
