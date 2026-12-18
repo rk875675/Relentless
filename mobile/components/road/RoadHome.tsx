@@ -143,7 +143,7 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   );
 
   const confirmReset = useCallback(() => {
-    Alert.alert('Reset my road?', '[Deletes your road so setup can run again.]', [
+    Alert.alert('Reset my road?', 'Deletes your road so setup can run again.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Reset',
@@ -196,7 +196,7 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
               onPress={() => router.push(`/road-reflection?meetId=${encodeURIComponent(reflection.id)}` as any)}
               accessibilityRole="button"
             >
-              <Text style={styles.noticeText}>{`[How did ${reflection.name ?? 'your meet'} go?]`}</Text>
+              <Text style={styles.noticeText}>{`How did ${reflection.name ?? 'your meet'} go?`}</Text>
               <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
             </TouchableOpacity>
           ) : null}
@@ -207,13 +207,13 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
               onPress={() => router.push('/road-finish' as any)}
               accessibilityRole="button"
             >
-              <Text style={styles.noticeText}>[Finish your road]</Text>
+              <Text style={styles.noticeText}>Finish your road</Text>
               <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
             </TouchableOpacity>
           ) : null}
           {road.season_complete ? (
             <View style={styles.notice}>
-              <Text style={styles.noticeText}>[Season complete]</Text>
+              <Text style={styles.noticeText}>Season complete</Text>
               <TouchableOpacity
                 onPress={() => router.push('/road-meets' as any)}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}

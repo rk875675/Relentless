@@ -35,7 +35,7 @@ function errorText(err: unknown): string {
 }
 
 function meetOptionLabel(meet: Meet): string {
-  const name = meet.name ?? (meet.kind === 'time_trial' ? '[Time trial]' : '[Meet]');
+  const name = meet.name ?? (meet.kind === 'time_trial' ? 'Time trial' : 'Meet');
   return `${name} · ${formatMeetDate(meet.date)}`;
 }
 
@@ -128,7 +128,7 @@ function FinishForm({ road }: { road: ActiveRoad }) {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.title}>[Finish your road]</Text>
+        <Text style={styles.title}>Finish your road</Text>
 
         <Text style={styles.question}>Which days are your hard workouts?</Text>
         <View style={styles.chips}>

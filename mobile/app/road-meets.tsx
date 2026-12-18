@@ -24,7 +24,7 @@ function errorText(err: unknown): string {
 }
 
 function meetName(meet: Pick<Meet, 'kind' | 'name'>): string {
-  return meet.name ?? (meet.kind === 'time_trial' ? '[Time trial]' : '[Meet]');
+  return meet.name ?? (meet.kind === 'time_trial' ? 'Time trial' : 'Meet');
 }
 
 /** Passed, unreflected, and still inside the 7-day window the server uses for pending_reflection. */
@@ -144,7 +144,7 @@ function MeetsBody({ road }: { road: ActiveRoad }) {
   const askDelete = () => {
     if (!sheet?.id || busyRef.current) return;
     const id = sheet.id;
-    Alert.alert('[Delete this meet?]', undefined, [
+    Alert.alert('Delete this meet?', undefined, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: () => void remove(id) },
     ]);
@@ -165,7 +165,7 @@ function MeetsBody({ road }: { road: ActiveRoad }) {
       >
         <Text style={styles.title}>Meets & races</Text>
         {road.meets.length === 0 ? (
-          <Text style={styles.empty}>[No meets yet. Add your next meet or a time trial.]</Text>
+          <Text style={styles.empty}>No meets yet. Add your next meet or a time trial.</Text>
         ) : null}
 
         {upcoming.length > 0 || canAdd ? (

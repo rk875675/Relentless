@@ -14,7 +14,7 @@ type Props = {
 };
 
 function lessonTitle(lesson: LessonCard | null): string {
-  return lesson?.title ?? '[Free day]';
+  return lesson?.title ?? 'Free day';
 }
 
 function TitleLine({ lesson, dim }: { lesson: LessonCard | null; dim?: boolean }) {
@@ -45,7 +45,7 @@ function DayRow({ day }: { day: RecalibrationDay }) {
 }
 
 export function RecalibrationView({ recalibration, onDone }: Props) {
-  const title = recalibration.changed ? '[Your road changed]' : "[Your road didn't change]";
+  const title = recalibration.changed ? 'Your road changed' : "Your road didn't change";
 
   return (
     <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onDone}>

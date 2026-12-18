@@ -96,17 +96,17 @@ export function TravelShot({ days, meet, course, box, reduceMotion, meetName, da
       <View style={styles.panelHost}>
         <View style={styles.panel}>
           <Animated.View style={[styles.panelText, fade(v.intro)]}>
-            <Text style={styles.eyebrow}>[This is your first meet]</Text>
+            <Text style={styles.eyebrow}>This is your first meet</Text>
             <Text style={styles.meetName} numberOfLines={1}>{meetName}</Text>
             <Text style={styles.meetDate} numberOfLines={1}>{dateLine}</Text>
           </Animated.View>
           <Animated.View style={[styles.panelText, fade(v.travel)]}>
-            <Text style={styles.calib}>[Calibrating your road…]</Text>
+            <Text style={styles.calib}>Calibrating your road…</Text>
             <DayCounter day={day} />
           </Animated.View>
           <Animated.View style={[styles.panelText, fade(v.final)]}>
-            <Text style={styles.eyebrowAccent}>[Day 1 starts today]</Text>
-            <Text style={styles.status} numberOfLines={2}>{`[Your road to ${meetName} is set]`}</Text>
+            <Text style={styles.eyebrowAccent}>Day 1 starts today</Text>
+            <Text style={styles.status} numberOfLines={2}>{`Your road to ${meetName} is set`}</Text>
           </Animated.View>
         </View>
       </View>

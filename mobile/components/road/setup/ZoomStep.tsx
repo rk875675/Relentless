@@ -39,9 +39,9 @@ function courseOf(group: EventGroup | null): Course {
 }
 
 function daysAwayText(days: number): string {
-  if (days <= 0) return '[today]';
-  if (days === 1) return '[tomorrow]';
-  return `[${days} days away]`;
+  if (days <= 0) return 'today';
+  if (days === 1) return 'tomorrow';
+  return `${days} days away`;
 }
 
 const SHELL_DAY: RoadDay = {
@@ -304,7 +304,8 @@ export function ZoomStep({ preview, onRetry, onContinue, eventGroup }: Props) {
     if (width > 0 && height > 0) setBox((b) => (b && b.w === width && b.h === height ? b : { w: width, h: height }));
   };
 
-  const meetName = meet?.name?.trim() ? meet.name.trim() : '[Your first meet]';
+  const meetName = meet?.name?.trim() ? meet.name.trim() : 'Your first meet';
+  const meetNameInline = meet?.name?.trim() ? meet.name.trim() : 'your first meet';
   const dateLine = meet
     ? `${monthDayUpper(meet.date)}${meet.days_until >= 0 ? `  ·  ${daysAwayText(meet.days_until)}` : ''}`
     : '';
@@ -359,7 +360,7 @@ export function ZoomStep({ preview, onRetry, onContinue, eventGroup }: Props) {
             <View style={[styles.panelHost, useShot && styles.hidden]} pointerEvents="none">
               <Animated.View style={[styles.panel, { opacity: v.panel }]}>
                 <Animated.View style={[styles.panelText, fadeStyle(v.intro)]}>
-                  <Text style={styles.eyebrow}>[This is your first meet]</Text>
+                  <Text style={styles.eyebrow}>This is your first meet</Text>
                   <Text style={styles.meetName} numberOfLines={1}>
                     {meetName}
                   </Text>
@@ -368,11 +369,11 @@ export function ZoomStep({ preview, onRetry, onContinue, eventGroup }: Props) {
                   </Text>
                 </Animated.View>
                 <Animated.View style={[styles.panelText, fadeStyle(v.calib)]}>
-                  <Text style={styles.status}>[Calibrating your road…]</Text>
+                  <Text style={styles.status}>Calibrating your road…</Text>
                 </Animated.View>
                 <Animated.View style={[styles.panelText, fadeStyle(v.final)]}>
                   <Text style={styles.status} numberOfLines={2}>
-                    {`[Your road to ${meetName} is set]`}
+                    {`Your road to ${meetNameInline} is set`}
                   </Text>
                 </Animated.View>
               </Animated.View>

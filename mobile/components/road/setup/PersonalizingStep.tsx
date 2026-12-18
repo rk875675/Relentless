@@ -1,13 +1,16 @@
-// "[Personalizing your road]": four rows fill one after another, then the flow moves on by itself.
+// "Personalizing your road": four rows fill one after another, then the flow moves on by itself.
 // Layout and feel follow the Bytepal "Personalizing your plan" screens; colors, type and spacing are the app's own.
-// Onboarding only: while row k (1..4) is at 50% the fill pauses and ONE R Score question from the server catalog
+// Onboarding only: while row k is at 50% the fill pauses and ONE R Score question from the server catalog
 // pops up (rounded card + speech-bubble tail over a dimmed backdrop). Answering records it and resumes the fill.
+// Only rows 2 and 4 have a pop-up (the flow passes null for rows 1 and 3), so a calm row sits between them.
 // Migrated / switched modes pass no questions, so nothing pauses.
+// Fixed screen (no scroll): title, four rows, trust line close under the last row, Relentless mark anchoring the bottom.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, LayoutAnimation, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { RelentlessMark } from '@/components/brand/RelentlessMark';
 import { getDeviceLocalCalendarYmd } from '@/lib/device-calendar';
 import { diffDays } from '@/lib/road/format';
 import type { RoadDraft } from '@/lib/road/onboarding';
@@ -17,10 +20,10 @@ import { colors, spacing } from '@/lib/theme';
 import { formatMeetDate } from './MeetFormSheet';
 
 const ROW_LABELS = [
-  '[Reading your answers]',
-  '[Mapping your meets]',
-  "[Choosing Zoe's lessons]",
-  '[Building your road]',
+  'Reading your answers',
+  'Mapping your meets',
+  "Choosing Zoe's lessons",
+  'Building your road',
 ] as const;
 
 const LEVEL_LABEL: Record<Level, string> = {
@@ -35,12 +38,20 @@ const PAUSE_AT = 0.5;
 /** One row, start to finish, without a question (ms). With a question it is two halves of this. */
 const ROW_MS = 1400;
 const SETTLE_MS = 200;
-const DIM = 0.35;
+
+// Fixed vertical rhythm (pt). The rows block reserves room for the one expanded row so nothing below it jumps.
+const ROW_HEAD_H = 24;
+const ROW_GAP = 28;
+const EXPANDED_EXTRA = 48; // bar margin 10 + bar 8 + detail margin 8 + detail line 22
+const ROWS_MIN_H = ROW_COUNT * ROW_HEAD_H + (ROW_COUNT - 1) * ROW_GAP + EXPANDED_EXTRA;
+const TRUST_GAP = 36;
+const MARK_MAX = 150;
+const MARK_MIN = 64;
 
 type Props = {
   draft: RoadDraft;
-  /** R Score questions in catalog order; question k pops up on row k. Empty = no pop-ups. */
-  questions: EvalQuestion[];
+  /** One entry per row (index 0..3): the R Score question that pops up on that row, or null for none. */
+  questions: (EvalQuestion | null)[];
   /** Reuse of the approved onboarding trust line (unlocked-potential). Onboarding only. */
   showTrust: boolean;
   onAnswer: (key: string, value: number) => void;
@@ -55,22 +66,22 @@ function buildDetails(draft: RoadDraft): string[] {
 
   const read = [draft.event, draft.level ? LEVEL_LABEL[draft.level] : null].filter(Boolean).join(' · ');
 
-  let meet = '[No meets yet]';
+  let meet = 'No meets yet';
   if (first) {
-    const name = first.name ?? (first.kind === 'time_trial' ? '[Time trial]' : '[Meet]');
+    const name = first.name ?? (first.kind === 'time_trial' ? 'Time trial' : 'Meet');
     meet = `${name} · ${formatMeetDate(first.date)}`;
   }
 
   const topics = Array.from(new Set([...draft.struggles, ...draft.weak_topics]));
-  const lessons = topics.length > 0 ? topics.join(', ') : '[Your topics]';
+  const lessons = topics.length > 0 ? topics.join(', ') : 'Your topics';
 
-  let build = '[Your first week]';
+  let build = 'Your first week';
   if (first) {
     const days = diffDays(today, first.date);
-    if (days !== null && days > 0) build = `[${days} ${days === 1 ? 'day' : 'days'} to your first meet]`;
+    if (days !== null && days > 0) build = `${days} ${days === 1 ? 'day' : 'days'} to your first meet`;
   }
 
-  return [read || '[Your answers]', meet, lessons, build];
+  return [read || 'Your answers', meet, lessons, build];
 }
 
 function animateTo(value: Animated.Value, toValue: number, duration: number, easing: (t: number) => number) {
@@ -97,6 +108,9 @@ export function PersonalizingStep({ draft, questions, showTrust, onAnswer, onDon
   const emphasis = useRef(Array.from({ length: ROW_COUNT }, () => new Animated.Value(0))).current;
   const reveal = useRef(Array.from({ length: ROW_COUNT }, () => new Animated.Value(0))).current;
   const checks = useRef(Array.from({ length: ROW_COUNT }, () => new Animated.Value(0))).current;
+  const markFade = useRef(new Animated.Value(0)).current;
+  const [bottomH, setBottomH] = useState(0);
+  const markSize = Math.min(MARK_MAX, Math.floor(bottomH - spacing.lg - spacing.md));
 
   const askRef = useRef<((value: number) => void) | null>(null);
   const latest = useRef({ onAnswer, onDone, questions, answered: draft.eval });
@@ -119,18 +133,16 @@ export function PersonalizingStep({ draft, questions, showTrust, onAnswer, onDon
       progress.forEach((v) => v.setValue(0));
       Animated.stagger(
         90,
-        emphasis.map((v) => Animated.timing(v, { toValue: DIM, duration: 320, useNativeDriver: true })),
+        emphasis.map((v) => Animated.timing(v, { toValue: 1, duration: 320, useNativeDriver: true })),
       ).start();
+      Animated.timing(markFade, { toValue: 1, duration: 700, delay: 250, useNativeDriver: true }).start();
       await sleep(550);
 
       for (let k = 0; k < ROW_COUNT; k++) {
         if (cancelled) return;
         LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
         setActive(k);
-        Animated.parallel([
-          Animated.timing(emphasis[k]!, { toValue: 1, duration: 260, useNativeDriver: true }),
-          Animated.timing(reveal[k]!, { toValue: 1, duration: 260, useNativeDriver: true }),
-        ]).start();
+        Animated.timing(reveal[k]!, { toValue: 1, duration: 260, useNativeDriver: true }).start();
 
         const question = latest.current.questions[k];
         const needsAnswer = !!question && latest.current.answered[question.key] === undefined;
@@ -164,7 +176,7 @@ export function PersonalizingStep({ draft, questions, showTrust, onAnswer, onDon
       timers.forEach(clearTimeout);
       progress.forEach((v) => v.stopAnimation());
     };
-  }, [emphasis, reveal, checks, progress]);
+  }, [emphasis, reveal, checks, progress, markFade]);
 
   const onSelect = (value: number) => {
     setPopup(null);
@@ -174,20 +186,21 @@ export function PersonalizingStep({ draft, questions, showTrust, onAnswer, onDon
 
   return (
     <View style={styles.inner}>
-      <Text style={styles.title}>[Personalizing your road]</Text>
+      <Text style={styles.title}>{'Personalizing\nyour road'}</Text>
 
       <View style={styles.rows}>
         {ROW_LABELS.map((label, i) => {
           const done = i < active;
           const current = i === active;
+          const notStarted = i > active;
           const checkScale = checks[i]!.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] });
           return (
             <Animated.View key={label} style={{ opacity: emphasis[i]! }}>
               <View style={styles.rowHead}>
-                <Text style={styles.label}>{label}</Text>
+                <Text style={[styles.label, notStarted && styles.labelMuted]}>{label}</Text>
                 {done ? (
                   <Animated.View style={[styles.check, { opacity: checks[i]!, transform: [{ scale: checkScale }] }]}>
-                    <Ionicons name="checkmark" size={14} color={colors.white} />
+                    <Ionicons name="checkmark" size={12} color={colors.white} />
                   </Animated.View>
                 ) : current ? (
                   <Percent value={progress[i]!} />
@@ -223,6 +236,18 @@ export function PersonalizingStep({ draft, questions, showTrust, onAnswer, onDon
           </View>
         </View>
       ) : null}
+
+      <View style={styles.bottom} onLayout={(e) => setBottomH(e.nativeEvent.layout.height)}>
+        {markSize >= MARK_MIN ? (
+          <Animated.View
+            style={{ opacity: markFade }}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            <RelentlessMark size={markSize} />
+          </Animated.View>
+        ) : null}
+      </View>
 
       {popup ? (
         <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={() => {}}>
@@ -293,39 +318,42 @@ function PopupCard({ question, onSelect }: { question: EvalQuestion; onSelect: (
 }
 
 const styles = StyleSheet.create({
-  inner: { flex: 1, paddingHorizontal: spacing.xl, paddingTop: spacing.xl },
+  inner: { flex: 1, paddingHorizontal: spacing.xl, paddingTop: spacing.lg },
   title: {
-    fontSize: 30,
+    fontSize: 39,
     fontWeight: '800',
     color: colors.white,
-    lineHeight: 40,
+    lineHeight: 42,
+    letterSpacing: -0.6,
     textAlign: 'center',
-    marginBottom: spacing.xl,
+    marginBottom: 40,
   },
-  rows: { gap: spacing.lg },
-  rowHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 24 },
-  label: { flex: 1, fontSize: 17, fontWeight: '700', color: colors.white, lineHeight: 24 },
-  percent: { fontSize: 15, fontWeight: '700', color: colors.accentLight, marginLeft: spacing.md },
+  rows: { gap: ROW_GAP, minHeight: ROWS_MIN_H },
+  rowHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: ROW_HEAD_H },
+  label: { flex: 1, fontSize: 17, fontWeight: '600', color: colors.textPrimary, lineHeight: ROW_HEAD_H },
+  labelMuted: { color: colors.textMuted },
+  percent: { fontSize: 17, fontWeight: '700', color: colors.accentLight, marginLeft: spacing.md },
   check: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: spacing.md,
   },
   track: {
-    height: 6,
-    borderRadius: 3,
+    height: 8,
+    borderRadius: 4,
     backgroundColor: colors.border,
     overflow: 'hidden',
     marginTop: 10,
   },
-  fill: { height: '100%', borderRadius: 3, backgroundColor: colors.accent },
-  detail: { marginTop: 8, fontSize: 13, fontWeight: '500', color: colors.textSecondary },
+  fill: { height: '100%', borderRadius: 4, backgroundColor: colors.accent },
+  detail: { marginTop: 8, fontSize: 15, lineHeight: 22, fontWeight: '500', color: colors.textSecondary },
 
-  trust: { flex: 1, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: spacing.xl },
+  trust: { alignItems: 'center', marginTop: TRUST_GAP },
+  bottom: { flex: 1, alignItems: 'center', justifyContent: 'flex-end', paddingBottom: spacing.lg, overflow: 'hidden' },
   trustHeadline: {
     fontSize: 17,
     fontWeight: '800',

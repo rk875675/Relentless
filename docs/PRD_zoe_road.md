@@ -35,17 +35,17 @@ Then a new branch screen, **What's your sport?**:
 Every road question page matches today's intake: vertically centered, fixed in place (no scrolling or bounce on a normal phone), a Continue button, the same transitions.
 
 Road onboarding (Zoe first):
-1. **Meet Zoe** (mockup): photo, "Zoe Frank", rows Degree `[Degree]`, Running `[Running background]`, From `[Personal detail]`. Button "Start this road". Bracketed values stay placeholders until Zoe supplies them.
+1. **Meet Zoe** (mockup): photo, "Zoe Frank", rows Degree, Running, From. Button "Start this road". A row is hidden until Zoe supplies its value (the values are a typed constant in `MeetZoeStep.tsx`; filling one in makes the row appear).
 2. **What do you run?** (mockup): four groups that expand into sub-events, one selection.
    - Cross country: 5K, 6K, 8K, 10K
    - Track distance: 800 m, 1500 m, 1600 m, Steeplechase, 3000 m, 3200 m, 5000 m, 10,000 m (mockup)
    - Marathon and beyond: Half marathon, Marathon, Ultra, Trail
    - For the love of it: Run club, Fitness, A first 5K, Coming back
    - **Default (review)**: sub-events for the three groups other than Track distance come from the handoff brief, not the final mockup.
-3. **Quick intake**, one question per page: "What level?" (High school / College / Adult); "Are you healthy right now?" (Healthy / Injured / coming back).
-4. **Performance profile**: "Where is it hardest for you?" (one of the 4 areas, shown as Before races, During races, Confidence, Training) → "Which sounds most like you?" (pick 1–2 of Zoe's phrases for that area; adults never see the balance line) → "Which are you weakest at?" (pick exactly 2 areas) → "[Which of these are you weakest at?]" (up to 3 topics from those two areas, can be left empty; each weak topic moves ahead in Zoe's order).
+3. **Quick intake**, one question per page: "What level?" (High school / College / Adult); "Are you healthy right now?" (Healthy / Injured / coming back). Onboarding then asks two R Score questions (`refocus_mid_run`, `do_the_work`) as normal question pages in the same layout, with text and options from the server catalog; the other two R Score questions are pop-ups (step 6).
+4. **Performance profile**: "Where is it hardest for you?" (one of the 4 areas, shown as Before races, During races, Confidence, Training) → "Which sounds most like you?" (pick 1–2 of Zoe's phrases for that area; adults never see the balance line) → "Which are you weakest at?" (pick exactly 2 areas) → "Which of these are you weakest at?" (up to 3 topics from those two areas, can be left empty; each weak topic moves ahead in Zoe's order).
 5. **Meets & races** (mockup): list, "Add a meet or race", Continue, "Skip for now". Add form: kind (Meet/race or Time trial), date (required), name (optional).
-6. **Personalizing your road**: progress rows modeled on the Bytepal reference; the 4 R Score questions (Section 6) appear one at a time as pop-up interrupts.
+6. **Personalizing your road**: progress rows modeled on the Bytepal reference; two R Score questions (`hard_feelings_stay` on row 2, `after_bad_race` on row 4; Section 6) appear as pop-up interrupts, with a calm row between them. The trust line sits about 36 pt under the last row and the Relentless mark anchors the bottom. Migrated and switched modes ask none of the four R Score questions.
 7. **First-meet zoom** (only if a meet or time trial was added): the athlete's own course scene opens zoomed in on the first meet ("This is your first meet" placeholder), calibrates, then pulls back. Skipped when there are no meets.
 8. **Here's your plan**, result first: "R Score X → Y by <first meet date>" with a projected-progress chart (the app's real lesson scoring, assuming a lesson every day), then cards for the road, focus, race week, every week, and fit. Copy is placeholder. Continue → today's paywall.
 9. Paywall and signup are today's screens, untouched. After signup the road answers are sent to the server (same pattern as Grant's journal answer today) and the athlete lands on the Road.
@@ -167,3 +167,145 @@ Each phase ends with a commit and a push.
 - Engine v1 open items for Zoe (algorithm-v1.html, "What we need from Zoe").
 - Zoe's real lessons, timing tags, and the lesson 14 / 1:1 pitch question.
 - Every item marked **Default (review)** above.
+
+## Copy still to approve
+
+These strings used to be shown in square brackets (the marker for unapproved copy). The brackets are removed from the screens; the wording is unchanged and still needs approval. `{x}` is a filled-in value.
+
+`mobile/components/road/setup/PersonalizingStep.tsx`
+- Personalizing your road
+- Reading your answers
+- Mapping your meets
+- Choosing Zoe's lessons
+- Building your road
+- No meets yet
+- Time trial
+- Meet
+- Your topics
+- Your first week
+- {n} day(s) to your first meet
+- Your answers
+
+`mobile/components/road/setup/PlanStep.tsx`
+- Start my road
+- Start this road
+- Your road is ready (loaded and error states)
+- Projected R Score
+- Your race week starts {date}
+- One lesson a day, about {n} min
+- Built around {meet}
+- Built for your next 7 days
+- Your road
+- to {meet}
+- One lesson a day, starting today
+- Your focus
+- Your hardest area
+- Race week
+- Written for the days around {meet}
+- Every week
+- Key Workout Plan is on Tuesday until you pick your hard days
+- A plan that suits your needs
+- Built for {event}
+- For {level} runners
+- Starts with {topic}, your pick
+- Around {meet}
+
+`mobile/components/road/setup/ZoomStep.tsx`
+- today
+- tomorrow
+- {n} days away
+- Your first meet
+- This is your first meet
+- Calibrating your road…
+- Your road to {meet} is set
+
+`mobile/components/road/setup/IntroStep.tsx`
+- Relentless is now Zoe's road for distance runners. Answer a few questions to build yours.
+
+`mobile/components/road/setup/MeetsStep.tsx`
+- Time trial
+- Meet
+
+`mobile/components/road/setup/PhrasesStep.tsx`
+- Pick 1 or 2
+
+`mobile/components/road/setup/WeakAreasStep.tsx`
+- Pick 2
+
+`mobile/components/road/setup/WeakestStep.tsx`
+- Which of these are you weakest at?
+- Pick up to 3
+
+`mobile/components/road/setup/RoadSetupFlow.tsx`
+- Could not load your road setup
+
+`mobile/components/road/FocusDayCard.tsx`
+- Meet
+- Free day
+- Missed · {date}
+- Unlocks on {date}
+- Locked
+
+`mobile/components/road/RecalibrationView.tsx`
+- Free day
+- Your road changed
+- Your road didn't change
+
+`mobile/components/road/RoadHome.tsx`
+- Deletes your road so setup can run again.
+- How did {meet} go?
+- Finish your road
+- Season complete
+
+`mobile/components/road/RoadPath.tsx`
+- Meet
+- Free day
+
+`mobile/components/road/RoadScene.tsx`
+- Meet
+
+`mobile/components/road/TodayCard.tsx`
+- Free day
+
+`mobile/components/road/Toolkit.tsx`
+- Finished lessons show up here.
+
+`mobile/components/road/RoadPlaceholderScreen.tsx`
+- Coming in the next phase
+
+`mobile/components/road/RoadSetupRedirect.tsx`
+- Finish setting up your road
+
+`mobile/app/road-finish.tsx`
+- Time trial
+- Meet
+- Finish your road
+
+`mobile/app/road-meets.tsx`
+- Time trial
+- Meet
+- Delete this meet?
+- No meets yet. Add your next meet or a time trial.
+
+`mobile/app/road-reflection.tsx`
+- How did {meet} go?
+- This meet is no longer on your road
+
+`mobile/app/road-setup.tsx`
+- Could not set up your road
+- Answer the questions again
+- Setting up your road…
+
+`mobile/app/(tabs)/profile.tsx`
+- Switch to Zoe's road?
+- You can't go back to the old app.
+
+`mobile/components/road/travel/TravelShot.tsx` and `dayVisuals.ts`
+- This is your first meet
+- Calibrating your road…
+- Day 1 starts today
+- Your road to {meet} is set
+- Free day
+- Meet / Time trial (unnamed meets)
+
+Hidden until Zoe supplies them (not shown at all now): Meet Zoe bio values for Degree, Running background, Personal detail (`MeetZoeStep.tsx`).

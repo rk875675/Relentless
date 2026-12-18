@@ -160,7 +160,7 @@ export function RoadPath({ days, onStartToday, compact = false, onTodayLayout }:
                     {`${meet.kind === 'time_trial' ? 'TIME TRIAL' : 'MEET'} · ${monthDayUpper(meet.date)}`}
                   </Text>
                   <Text style={[styles.title, styles.titleStrong]} numberOfLines={1}>
-                    {meet.name ?? '[Meet]'}
+                    {meet.name ?? 'Meet'}
                   </Text>
                 </View>
                 {!past ? <Text style={styles.days}>{`${meet.days_until}d`}</Text> : null}
@@ -191,7 +191,7 @@ export function RoadPath({ days, onStartToday, compact = false, onTodayLayout }:
                 </Text>
               </View>
               <Text style={[styles.title, isToday && styles.titleStrong]} numberOfLines={2}>
-                {lesson ? lesson.title : '[Free day]'}
+                {lesson ? lesson.title : 'Free day'}
               </Text>
             </View>
           </Row>

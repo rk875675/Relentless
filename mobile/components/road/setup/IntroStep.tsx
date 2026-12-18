@@ -7,7 +7,7 @@ export function IntroStep({ onContinue }: { onContinue: () => void }) {
   return (
     <StepLayout footer={<PrimaryButton label="Continue" onPress={onContinue} />}>
       <Text style={styles.title}>
-        {"[Relentless is now Zoe's road for distance runners. Answer a few questions to build yours.]"}
+        {"Relentless is now Zoe's road for distance runners. Answer a few questions to build yours."}
       </Text>
     </StepLayout>
   );

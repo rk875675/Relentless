@@ -7,13 +7,15 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
-import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import { FutureDatePicker } from '@/components/FutureDatePicker';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing } from '@/lib/theme';
 import type { MeetInput, MeetKind, Ymd } from '@/lib/road/types';
@@ -64,6 +66,7 @@ type Props = {
 };
 
 export function MeetFormSheet({ initial, onSave, onCancel, onDelete, busy, error }: Props) {
+  const { height: windowHeight } = useWindowDimensions();
   const [kind, setKind] = useState<MeetKind>(initial?.kind ?? 'meet');
   const [name, setName] = useState(initial?.name ?? '');
   const [date, setDate] = useState<Date | null>(() => (initial ? ymdToDate(initial.date) : null));
@@ -77,9 +80,8 @@ export function MeetFormSheet({ initial, onSave, onCancel, onDelete, busy, error
     setPickerOpen((open) => (Platform.OS === 'ios' ? !open : true));
   };
 
-  const onDateChange = (_event: DateTimePickerEvent, selected?: Date) => {
-    if (Platform.OS === 'android') setPickerOpen(false);
-    if (selected) setDate(selected);
+  const onDateChange = (selected: Date) => {
+    setDate(selected);
   };
 
   const canSave = !!date && !busy;
@@ -97,7 +99,13 @@ export function MeetFormSheet({ initial, onSave, onCancel, onDelete, busy, error
     <Modal visible transparent animationType="slide" onRequestClose={onCancel}>
       <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <Pressable style={styles.backdrop} onPress={onCancel} accessibilityLabel="Close" />
-        <View style={styles.sheet}>
+        <ScrollView
+          style={[styles.sheetScroll, { maxHeight: windowHeight * 0.92 }]}
+          contentContainerStyle={styles.sheet}
+          keyboardShouldPersistTaps="handled"
+          bounces={false}
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.handle} />
           <Text style={styles.title}>{initial ? 'Edit meet or race' : 'Add a meet or race'}</Text>
 
@@ -127,15 +135,7 @@ export function MeetFormSheet({ initial, onSave, onCancel, onDelete, busy, error
           </TouchableOpacity>
 
           {pickerOpen ? (
-            <DateTimePicker
-              value={date ?? today}
-              mode="date"
-              display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-              minimumDate={today}
-              onChange={onDateChange}
-              themeVariant="dark"
-              textColor={colors.white}
-            />
+            <FutureDatePicker value={date ?? today} minimumDate={today} onChange={onDateChange} />
           ) : null}
 
           <TextInput
@@ -168,7 +168,7 @@ export function MeetFormSheet({ initial, onSave, onCancel, onDelete, busy, error
               <Text style={styles.deleteText}>Delete</Text>
             </TouchableOpacity>
           ) : null}
-        </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -177,6 +177,7 @@ export function MeetFormSheet({ initial, onSave, onCancel, onDelete, busy, error
 const styles = StyleSheet.create({
   fill: { flex: 1, justifyContent: 'flex-end' },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.6)' },
+  sheetScroll: { flexGrow: 0 },
   sheet: {
     backgroundColor: colors.surface,
     borderTopLeftRadius: 24,

@@ -62,7 +62,7 @@ export function MeetsStep({ meets, onChange, onContinue, onSkip }: Props) {
       <View style={stepStyles.group}>
         {meets.map((meet, index) => {
           const days = diffDays(today, meet.date);
-          const fallback = meet.kind === 'time_trial' ? '[Time trial]' : '[Meet]';
+          const fallback = meet.kind === 'time_trial' ? 'Time trial' : 'Meet';
           return (
             <View key={`${meet.date}:${index}`} style={styles.row}>
               <TouchableOpacity

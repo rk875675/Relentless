@@ -83,7 +83,7 @@ export function buildVisuals(
     if (isMeet && meet) {
       eyebrow = [{ text: raceTagFor(course, meet), color: GOLD }];
       if (meet.days_until >= 0) eyebrow.push({ text: `${meet.days_until}d`, color: colors.accentLight });
-      title = meet.name ?? '[Meet]';
+      title = meet.name ?? (meet.kind === 'time_trial' ? 'Time trial' : 'Meet');
       strong = true;
     } else if (i < todayIdx) {
       dim = true;
@@ -94,17 +94,17 @@ export function buildVisuals(
         check = day.status === 'done';
       } else {
         eyebrow = [{ text: day.weekday.toUpperCase(), color: '#B4B4BC' }];
-        title = '[Free day]';
+        title = 'Free day';
       }
     } else if (i === todayIdx) {
       eyebrow = [{ text: `TODAY${minutes}`, color: colors.accentLight }];
-      title = lesson ? lesson.title : '[Free day]';
+      title = lesson ? lesson.title : 'Free day';
       strong = true;
     } else {
       const diff = diffDays(todayDay?.date ?? day.date, day.date) ?? i - todayIdx;
       const lead = diff === 1 ? (todayDone ? 'UP NEXT' : 'TOMORROW') : diff <= 6 ? day.weekday.toUpperCase() : monthDayUpper(day.date);
       eyebrow = [{ text: `${lead}${minutes}`, color: diff === 1 ? colors.accentLight : '#B4B4BC' }];
-      title = lesson ? lesson.title : '[Free day]';
+      title = lesson ? lesson.title : 'Free day';
       faint = diff > 1;
     }
 

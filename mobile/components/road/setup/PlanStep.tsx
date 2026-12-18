@@ -31,7 +31,7 @@ export function PlanStep({ mode, draft, areas, preview, onRetryPreview, onContin
   const today = getDeviceLocalCalendarYmd();
   const model = useMemo(() => (ready ? buildPlanModel(draft, areas, ready, today) : null), [ready, draft, areas, today]);
 
-  const startLabel = isOnboarding ? '[Start my road]' : '[Start this road]';
+  const startLabel = isOnboarding ? 'Start my road' : 'Start this road';
   // Onboarding never waits on the preview (the road is built after signup); a failed preview must not trap the athlete.
   const continueDisabled = busy || (!isOnboarding && preview.status === 'loading');
 
@@ -80,7 +80,7 @@ function PlanContent({ model }: { model: PlanModel }) {
       <Reveal index={0} style={styles.hero}>
         <View style={styles.eyebrowRow}>
           <Ionicons name="sparkles" size={15} color={colors.textSecondary} />
-          <Text style={styles.eyebrow}>[Your road is ready]</Text>
+          <Text style={styles.eyebrow}>Your road is ready</Text>
         </View>
         <Text style={styles.headline}>
           {hasChart ? `R Score ${model.scoreStart} \u2192 ` : 'R Score '}
@@ -91,7 +91,7 @@ function PlanContent({ model }: { model: PlanModel }) {
 
       <Reveal index={1}>
         <Card>
-          <Text style={styles.chartTitle}>[Projected R Score]</Text>
+          <Text style={styles.chartTitle}>Projected R Score</Text>
           {model.chart ? (
             <View style={styles.chartWrap}>
               <ProjectionChart
@@ -105,19 +105,19 @@ function PlanContent({ model }: { model: PlanModel }) {
             </View>
           ) : null}
           <View style={styles.checks}>
-            {model.raceWeekStart ? <CheckRow text={`[Your race week starts ${shortDate(model.raceWeekStart)}]`} /> : null}
-            {model.minutes !== null ? <CheckRow text={`[One lesson a day, about ${model.minutes} min]`} /> : null}
-            <CheckRow text={model.hasMeet ? `[Built around ${meetPhrase}]` : '[Built for your next 7 days]'} />
+            {model.raceWeekStart ? <CheckRow text={`Your race week starts ${shortDate(model.raceWeekStart)}`} /> : null}
+            {model.minutes !== null ? <CheckRow text={`One lesson a day, about ${model.minutes} min`} /> : null}
+            <CheckRow text={model.hasMeet ? `Built around ${meetPhrase}` : 'Built for your next 7 days'} />
           </View>
         </Card>
       </Reveal>
 
       <Reveal index={2}>
         <ValueCard
-          title="[Your road]"
+          title="Your road"
           big={`${model.totalDays}`}
           bigSuffix={model.totalDays === 1 ? 'day' : 'days'}
-          note={model.hasMeet ? `[to ${meetPhrase}]` : '[One lesson a day, starting today]'}
+          note={model.hasMeet ? `to ${meetPhrase}` : 'One lesson a day, starting today'}
           right={<CourseThumb course={model.course} />}
         />
       </Reveal>
@@ -125,9 +125,9 @@ function PlanContent({ model }: { model: PlanModel }) {
       {model.areaLabel || model.focus.length > 0 ? (
         <Reveal index={3}>
           <ValueCard
-            title="[Your focus]"
+            title="Your focus"
             big={model.areaLabel ?? undefined}
-            note={model.areaLabel ? '[Your hardest area]' : undefined}
+            note={model.areaLabel ? 'Your hardest area' : undefined}
           >
             {model.focus.map((f) => (
               <DotRow key={f.topic} label={f.topic} color={f.color} />
@@ -139,10 +139,10 @@ function PlanContent({ model }: { model: PlanModel }) {
       {model.hasMeet && model.raceWeek.length > 0 ? (
         <Reveal index={4}>
           <ValueCard
-            title="[Race week]"
+            title="Race week"
             big={`${model.raceWeek.length}`}
             bigSuffix={model.raceWeek.length === 1 ? 'lesson' : 'lessons'}
-            note={`[Written for the days around ${meetPhrase}]`}
+            note={`Written for the days around ${meetPhrase}`}
           >
             {model.raceWeek.map((r, i) => (
               <ListRow key={r.key} label={r.title} value={r.dateLabel} last={i === model.raceWeek.length - 1} />
@@ -153,8 +153,8 @@ function PlanContent({ model }: { model: PlanModel }) {
 
       <Reveal index={5}>
         <ValueCard
-          title="[Every week]"
-          note="[Key Workout Plan is on Tuesday until you pick your hard days]"
+          title="Every week"
+          note="Key Workout Plan is on Tuesday until you pick your hard days"
         >
           {model.weekly.map((w, i) => (
             <ListRow key={w.key} label={w.title} value={w.day} last={i === model.weekly.length - 1} />
@@ -164,12 +164,12 @@ function PlanContent({ model }: { model: PlanModel }) {
 
       <Reveal index={6}>
         <Card>
-          <Text style={styles.chartTitle}>[A plan that suits your needs]</Text>
+          <Text style={styles.chartTitle}>A plan that suits your needs</Text>
           <View style={styles.iconRows}>
-            {model.event ? <IconRow icon="walk" text={`[Built for ${model.event}]`} /> : null}
-            {model.levelPhrase ? <IconRow icon="school" text={`[For ${model.levelPhrase} runners]`} /> : null}
-            {model.firstTopic ? <IconRow icon="bulb" text={`[Starts with ${model.firstTopic}, your pick]`} /> : null}
-            {model.hasMeet ? <IconRow icon="flag" gold text={`[Around ${meetPhrase}]`} /> : null}
+            {model.event ? <IconRow icon="walk" text={`Built for ${model.event}`} /> : null}
+            {model.levelPhrase ? <IconRow icon="school" text={`For ${model.levelPhrase} runners`} /> : null}
+            {model.firstTopic ? <IconRow icon="bulb" text={`Starts with ${model.firstTopic}, your pick`} /> : null}
+            {model.hasMeet ? <IconRow icon="flag" gold text={`Around ${meetPhrase}`} /> : null}
           </View>
         </Card>
       </Reveal>
@@ -214,7 +214,7 @@ function PlanError({ message, onRetry }: { message: string; onRetry: () => void 
       <View style={styles.hero}>
         <View style={styles.eyebrowRow}>
           <Ionicons name="sparkles" size={15} color={colors.textSecondary} />
-          <Text style={styles.eyebrow}>[Your road is ready]</Text>
+          <Text style={styles.eyebrow}>Your road is ready</Text>
         </View>
       </View>
       <Card style={styles.errorCard}>

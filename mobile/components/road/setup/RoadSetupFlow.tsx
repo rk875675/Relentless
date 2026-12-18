@@ -1,5 +1,5 @@
 // One component for every road setup path (docs/PRD_zoe_road.md sections 2 and 3):
-//   onboarding: meet_zoe -> event -> level -> health -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing (4 R Score pop-ups) -> zoom? -> plan
+//   onboarding: meet_zoe -> event -> level -> health -> eval:refocus_mid_run -> eval:do_the_work -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing (2 R Score pop-ups, rows 2 and 4) -> zoom? -> plan
 //   migrated:   intro -> meet_zoe -> event -> level -> health -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing -> zoom? -> plan
 //               (Track & Field prompt: event -> intro -> meet_zoe -> level -> ...)
 //   switched:   meet_zoe -> event -> level -> health -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing -> zoom? -> plan
@@ -23,10 +23,11 @@ import {
   type RoadDraft,
 } from '@/lib/road/onboarding';
 import { setRoadResponse } from '@/lib/road/state';
-import type { EventGroup, Level, MeetInput, PhraseOption, RoadCatalog, SetupRequest, StruggleArea } from '@/lib/road/types';
+import type { EvalQuestion, EventGroup, Level, MeetInput, PhraseOption, RoadCatalog, SetupRequest, StruggleArea } from '@/lib/road/types';
 import { colors, spacing } from '@/lib/theme';
 import { useWizardSwipeBackRight } from '@/lib/use-wizard-swipe-back';
 import { AreaStep } from './AreaStep';
+import { EvalQuestionStep } from './EvalQuestionStep';
 import { EventStep } from './EventStep';
 import { HealthStep } from './HealthStep';
 import { IntroStep } from './IntroStep';
@@ -57,14 +58,22 @@ type Props = {
   onExit?: () => void;
 };
 
+/** R Score questions asked as normal pages (onboarding only), right after "Are you healthy right now?". */
+const EVAL_PAGE_KEYS = ['refocus_mid_run', 'do_the_work'] as const;
+/** R Score questions asked as pop-ups on the personalizing screen, by row (1-based): row 2 and row 4. */
+const POPUP_ROW_KEYS: Record<number, string> = { 2: 'hard_feelings_stay', 4: 'after_bad_race' };
+const POPUP_ROW_COUNT = 4;
+
 function buildSequence(opts: {
   mode: FlowMode;
   startWithEventPrompt: boolean;
   hasMeets: boolean;
+  evalPages: string[];
 }): string[] {
   const tail = [
     'level',
     'health',
+    ...opts.evalPages.map((key) => `eval:${key}`),
     'area',
     'phrases',
     'weak_areas',
@@ -89,8 +98,8 @@ function isTransient(screen: string | undefined): boolean {
 function resolveIndex(sequence: string[], screen: string): number {
   const exact = sequence.indexOf(screen);
   if (exact >= 0) return exact;
-  // Saved progress from older builds: the single intake page became level + health, and the separate
-  // R Score question pages ("eval:N") now live inside the personalizing screen, after the meets.
+  // Saved progress from older builds: the single intake page became level + health, and the old numbered
+  // R Score pages ("eval:N") are gone (two question pages now follow health; two pop-ups live in personalizing).
   if (screen === 'intake') return Math.max(0, sequence.indexOf('level'));
   if (screen.startsWith('eval')) return Math.max(0, sequence.indexOf('area'));
   // The zoom screen only exists with a meet.
@@ -176,15 +185,23 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
 
   // ---- sequence ----------------------------------------------------------------------------------------------
 
-  /** The four R Score pop-ups on the personalizing screen: onboarding only, and none if the catalog has none. */
-  const evalQuestions = useMemo(
-    () => (mode === 'onboarding' && catalog ? catalog.eval_questions.slice(0, 4) : []),
-    [mode, catalog],
+  /** R Score questions from the server catalog by key (onboarding only; migrated / switched ask none). */
+  const evalByKey = useMemo(() => {
+    const map = new Map<string, EvalQuestion>();
+    if (mode === 'onboarding' && catalog) for (const q of catalog.eval_questions) map.set(q.key, q);
+    return map;
+  }, [mode, catalog]);
+  /** The two pop-ups on the personalizing screen, indexed by row (0-based); null = no pop-up on that row. */
+  const popupQuestions = useMemo(
+    () => Array.from({ length: POPUP_ROW_COUNT }, (_, i) => evalByKey.get(POPUP_ROW_KEYS[i + 1] ?? '') ?? null),
+    [evalByKey],
   );
+  /** The two normal question pages after "Are you healthy right now?". */
+  const evalPages = useMemo(() => EVAL_PAGE_KEYS.filter((key) => evalByKey.has(key)), [evalByKey]);
   const hasMeets = draft.meets.length > 0;
   const sequence = useMemo(
-    () => buildSequence({ mode, startWithEventPrompt, hasMeets }),
-    [mode, startWithEventPrompt, hasMeets],
+    () => buildSequence({ mode, startWithEventPrompt, hasMeets, evalPages }),
+    [mode, startWithEventPrompt, hasMeets, evalPages],
   );
   const index = resolveIndex(sequence, screen);
   const current = sequence[index] ?? initialScreen;
@@ -374,7 +391,7 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
 
   const setMeets = (meets: MeetInput[]) => setDraft((d) => ({ ...d, meets }));
 
-  /** An R Score pop-up answer (personalizing screen). The screen resumes by itself; no navigation here. */
+  /** An R Score answer: a question page (Continue advances) or a personalizing pop-up (the screen resumes by itself). */
   const answerEval = (key: string, value: number) => {
     setDraft((d) => ({ ...d, eval: { ...d.eval, [key]: value } }));
   };
@@ -467,6 +484,11 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
             onContinue={goNext}
           />
         );
+      case 'eval': {
+        const question = evalByKey.get(current.split(':')[1] ?? '');
+        if (!question) return null;
+        return <EvalQuestionStep question={question} value={draft.eval[question.key]} onAnswer={answerEval} onContinue={goNext} />;
+      }
       case 'area':
         return <AreaStep areas={catalog.areas} selected={draft.struggle_area} onSelect={setArea} onContinue={goNext} />;
       case 'phrases': {
@@ -496,7 +518,7 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
         return (
           <PersonalizingStep
             draft={draft}
-            questions={evalQuestions}
+            questions={popupQuestions}
             showTrust={mode === 'onboarding'}
             onAnswer={answerEval}
             onDone={goNext}
@@ -533,7 +555,7 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
   if (catalogError && !catalog) {
     body = (
       <View style={styles.center}>
-        <Text style={styles.errorTitle}>[Could not load your road setup]</Text>
+        <Text style={styles.errorTitle}>Could not load your road setup</Text>
         <Text style={styles.errorBody}>{catalogError}</Text>
         <View style={styles.retry}>
           <PrimaryButton label="Try again" onPress={() => setCatalogAttempt((n) => n + 1)} />

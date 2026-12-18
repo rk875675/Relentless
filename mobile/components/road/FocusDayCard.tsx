@@ -29,7 +29,7 @@ type Props = {
 export function FocusDayCard({ day, when, meet }: Props) {
   const lesson = day.lesson;
   const isRace = meet != null && meet.date === day.date;
-  const title = lesson ? lesson.title : isRace ? meet?.name ?? '[Meet]' : '[Free day]';
+  const title = lesson ? lesson.title : isRace ? meet?.name ?? 'Meet' : 'Free day';
   const date = shortDate(day);
 
   if (when === 'past') {
@@ -41,7 +41,7 @@ export function FocusDayCard({ day, when, meet }: Props) {
             <View style={[styles.check, !done && styles.checkMissed]}>
               {done ? <Ionicons name="checkmark" size={15} color={colors.white} /> : null}
             </View>
-            <Text style={styles.badgeText} numberOfLines={1}>{done ? `Done · ${date}` : `[Missed · ${date}]`}</Text>
+            <Text style={styles.badgeText} numberOfLines={1}>{done ? `Done · ${date}` : `Missed · ${date}`}</Text>
           </View>
           <Text style={styles.day}>{`Day ${day.day_number}`}</Text>
         </View>
@@ -67,12 +67,12 @@ export function FocusDayCard({ day, when, meet }: Props) {
       <Text style={styles.title} numberOfLines={2}>{title}</Text>
       <View style={styles.details}>
         <Ionicons name="lock-closed" size={13} color="#8C8C94" />
-        <Text style={styles.detailText} numberOfLines={1}>{`[Unlocks on ${date}]`}</Text>
+        <Text style={styles.detailText} numberOfLines={1}>{`Unlocks on ${date}`}</Text>
         {isRace && meet?.name && lesson ? <Text style={styles.detailRight} numberOfLines={1}>{meet.name}</Text> : null}
         {!isRace && lesson ? <Text style={styles.detailRight} numberOfLines={1}>{lesson.topic}</Text> : null}
       </View>
       <View style={styles.locked}>
-        <Text style={styles.lockedText}>[Locked]</Text>
+        <Text style={styles.lockedText}>Locked</Text>
       </View>
     </View>
   );

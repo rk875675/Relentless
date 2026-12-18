@@ -77,7 +77,7 @@ function ToolkitBody({ road }: { road: ActiveRoad }) {
       ) : null}
 
       {road.toolkit.length === 0 ? (
-        <Text style={styles.empty}>[Finished lessons show up here.]</Text>
+        <Text style={styles.empty}>Finished lessons show up here.</Text>
       ) : (
         road.toolkit.map((group) => (
           <View key={group.topic} style={styles.group}>

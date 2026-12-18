@@ -24,7 +24,7 @@ export function RoadSetupRedirect() {
         onPress={() => router.push('/road-setup' as any)}
         accessibilityRole="button"
       >
-        <Text style={styles.buttonText}>[Finish setting up your road]</Text>
+        <Text style={styles.buttonText}>Finish setting up your road</Text>
       </TouchableOpacity>
     </View>
   );

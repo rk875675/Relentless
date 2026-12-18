@@ -23,7 +23,7 @@ export function RoadPlaceholderScreen({ title }: { title: string }) {
       </TouchableOpacity>
       <View style={styles.body}>
         <Text style={styles.title}>{title}</Text>
-        <Text style={styles.note}>[Coming in the next phase]</Text>
+        <Text style={styles.note}>Coming in the next phase</Text>
       </View>
     </View>
   );

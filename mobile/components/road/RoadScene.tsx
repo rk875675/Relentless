@@ -521,7 +521,7 @@ export function RoadSceneView({
         { text: raceTag(course, meet), color: GOLD },
         ...(meet.days_until >= 0 ? [{ text: `${meet.days_until}d`, color: colors.accentLight }] : []),
       ],
-      title: meet.name ?? '[Meet]',
+      title: meet.name ?? 'Meet',
       strong: true,
     });
   }

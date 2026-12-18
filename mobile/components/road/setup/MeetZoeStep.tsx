@@ -5,12 +5,14 @@ import { PrimaryButton, StepLayout } from './ui';
 
 const ZOE_PHOTO = require('../../../assets/road/zoe-frank.png') as number;
 
-// Bracketed values stay placeholders until Zoe supplies them (docs/PRD_zoe_road.md section 2).
-const BIO_ROWS = [
-  { key: 'Degree', value: '[Degree]' },
-  { key: 'Running', value: '[Running background]' },
-  { key: 'From', value: '[Personal detail]' },
-] as const;
+// Zoe's bio values are not known yet (docs/PRD_zoe_road.md section 2). A row with a null value is hidden;
+// fill the value in once Zoe supplies it and the row appears.
+type BioRow = { key: string; value: string | null };
+const BIO_ROWS: readonly BioRow[] = [
+  { key: 'Degree', value: null },
+  { key: 'Running', value: null },
+  { key: 'From', value: null },
+];
 
 /** Same entrance as we-can-train / unlocked-potential: the card fades in after 160 ms and springs from 0.94. */
 export function MeetZoeStep({ onContinue }: { onContinue: () => void }) {
@@ -27,20 +29,24 @@ export function MeetZoeStep({ onContinue }: { onContinue: () => void }) {
     return () => clearTimeout(delay);
   }, [cardFade, cardScale]);
 
+  const rows = BIO_ROWS.filter((row) => row.value !== null && row.value.trim() !== '');
+
   return (
     <StepLayout footer={<PrimaryButton label="Start this road" onPress={onContinue} />}>
       <View style={styles.center}>
         <Image source={ZOE_PHOTO} style={styles.photo} accessibilityLabel="Zoe Frank" />
         <Text style={styles.name}>Zoe Frank</Text>
       </View>
-      <Animated.View style={[styles.card, { opacity: cardFade, transform: [{ scale: cardScale }] }]}>
-        {BIO_ROWS.map((row, index) => (
-          <View key={row.key} style={[styles.row, index > 0 && styles.rowBorder]}>
-            <Text style={styles.rowKey}>{row.key}</Text>
-            <Text style={styles.rowValue}>{row.value}</Text>
-          </View>
-        ))}
-      </Animated.View>
+      {rows.length > 0 ? (
+        <Animated.View style={[styles.card, { opacity: cardFade, transform: [{ scale: cardScale }] }]}>
+          {rows.map((row, index) => (
+            <View key={row.key} style={[styles.row, index > 0 && styles.rowBorder]}>
+              <Text style={styles.rowKey}>{row.key}</Text>
+              <Text style={styles.rowValue}>{row.value}</Text>
+            </View>
+          ))}
+        </Animated.View>
+      ) : null}
     </StepLayout>
   );
 }

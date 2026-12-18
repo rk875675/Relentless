@@ -15,7 +15,7 @@ export function WeakAreasStep({ areas, selected, onToggle, onContinue }: Props) 
   return (
     <StepLayout
       title="Which are you weakest at?"
-      subtitle="[Pick 2]"
+      subtitle="Pick 2"
       footer={<PrimaryButton label="Continue" onPress={onContinue} disabled={selected.length !== MAX_WEAK_AREAS} />}
     >
       <View style={stepStyles.group}>

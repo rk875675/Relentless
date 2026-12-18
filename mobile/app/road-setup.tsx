@@ -93,12 +93,12 @@ export default function RoadSetupScreen() {
   if (pending === 'failed') {
     return (
       <View style={styles.center}>
-        <Text style={styles.title}>[Could not set up your road]</Text>
+        <Text style={styles.title}>Could not set up your road</Text>
         {pendingError ? <Text style={styles.body}>{pendingError}</Text> : null}
         <View style={styles.actions}>
           <PrimaryButton label="Try again" onPress={() => void submitPending()} />
           <TextLinkButton
-            label="[Answer the questions again]"
+            label="Answer the questions again"
             onPress={() => {
               void clearPendingRoadSetup().then(() => setPending('none'));
             }}
@@ -115,7 +115,7 @@ export default function RoadSetupScreen() {
   return (
     <View style={styles.center}>
       <ActivityIndicator color={colors.accentLight} />
-      <Text style={styles.body}>{pending === 'submitting' ? '[Setting up your road…]' : ''}</Text>
+      <Text style={styles.body}>{pending === 'submitting' ? 'Setting up your road…' : ''}</Text>
       {roadError && hydrated && !response && pending === 'none' ? (
         <View style={styles.actions}>
           <Text style={styles.body}>{roadError}</Text>

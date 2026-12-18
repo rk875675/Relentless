@@ -16,7 +16,7 @@ import {
   TouchableOpacity,
   ScrollView,
 } from 'react-native';
-import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import { FutureDatePicker } from '@/components/FutureDatePicker';
 import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -746,7 +746,7 @@ export default function ProfileScreen() {
             chevron
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              Alert.alert('[Switch to Zoe\'s road?]', '[You can\'t go back to the old app.]', [
+              Alert.alert('Switch to Zoe\'s road?', 'You can\'t go back to the old app.', [
                 { text: 'Cancel', style: 'cancel' },
                 {
                   text: 'Switch',
@@ -1091,68 +1091,43 @@ export default function ProfileScreen() {
     )}
 
     {datePickerVisible && (
-      Platform.OS === 'ios' ? (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setDatePickerVisible(false)}>
-          <View style={styles.dateOverlay} pointerEvents="box-none">
-            <Pressable
-              style={styles.trackBackdrop}
-              accessibilityRole="button"
-              accessibilityLabel="Close date picker"
-              onPress={() => setDatePickerVisible(false)}
+      <Modal visible transparent animationType="fade" onRequestClose={() => setDatePickerVisible(false)}>
+        <View style={styles.dateOverlay} pointerEvents="box-none">
+          <Pressable
+            style={styles.trackBackdrop}
+            accessibilityRole="button"
+            accessibilityLabel="Close date picker"
+            onPress={() => setDatePickerVisible(false)}
+          />
+          <View style={styles.dateSheet}>
+            <FutureDatePicker
+              value={pendingDate}
+              minimumDate={new Date()}
+              onChange={setPendingDate}
             />
-            <View style={styles.dateSheet}>
-              <DateTimePicker
-                value={pendingDate}
-                mode="date"
-                display="spinner"
-                minimumDate={new Date()}
-                textColor={colors.textPrimary}
-                onChange={(_, selected) => {
-                  if (selected) setPendingDate(selected);
+            <View style={styles.dateActions}>
+              <TouchableOpacity
+                style={styles.dateClearBtn}
+                onPress={() => {
+                  setDatePickerVisible(false);
+                  void persistCompDate(null);
                 }}
-              />
-              <View style={styles.dateActions}>
-                <TouchableOpacity
-                  style={styles.dateClearBtn}
-                  onPress={() => {
-                    setDatePickerVisible(false);
-                    void persistCompDate(null);
-                  }}
-                >
-                  <Text style={styles.dateClearText}>Clear</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.dateSaveBtn}
-                  onPress={() => {
-                    setDatePickerVisible(false);
-                    void persistCompDate(toLocalISODate(pendingDate));
-                  }}
-                >
-                  <Text style={styles.dateSaveText}>Save</Text>
-                </TouchableOpacity>
-              </View>
+              >
+                <Text style={styles.dateClearText}>Clear</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.dateSaveBtn}
+                onPress={() => {
+                  setDatePickerVisible(false);
+                  void persistCompDate(toLocalISODate(pendingDate));
+                }}
+              >
+                <Text style={styles.dateSaveText}>Save</Text>
+              </TouchableOpacity>
             </View>
           </View>
-        </Modal>
-      ) : (
-        <DateTimePicker
-          value={pendingDate}
-          mode="date"
-          minimumDate={new Date()}
-          onChange={(event: DateTimePickerEvent, selected) => {
-            if (event.type === 'dismissed') {
-              setDatePickerVisible(false);
-              return;
-            }
-            if (event.type !== 'set' || !selected) {
-              setDatePickerVisible(false);
-              return;
-            }
-            setDatePickerVisible(false);
-            void persistCompDate(toLocalISODate(selected));
-          }}
-        />
-      )
+        </View>
+      </Modal>
     )}
     <PromoCodeSheet
       visible={promoSheetVisible}

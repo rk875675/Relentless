@@ -122,7 +122,7 @@ function ReflectionForm({ meet }: { meet: Meet }) {
           keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
-          <Text style={styles.title}>{`[How did ${meet.name ?? 'your meet'} go?]`}</Text>
+          <Text style={styles.title}>{`How did ${meet.name ?? 'your meet'} go?`}</Text>
 
           <Text style={styles.question}>How did it go?</Text>
           <View style={stepStyles.group}>
@@ -207,7 +207,7 @@ export default function RoadReflectionScreen() {
       <SafeAreaView style={styles.screen}>
         <BackButton />
         <View style={styles.missing}>
-          <Text style={styles.missingText}>[This meet is no longer on your road]</Text>
+          <Text style={styles.missingText}>This meet is no longer on your road</Text>
         </View>
       </SafeAreaView>
     );

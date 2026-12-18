@@ -25,7 +25,7 @@ export function TodayCard({ day, onStart }: Props) {
         <Text style={styles.kicker}>{`TODAY · DAY ${day.day_number}`}</Text>
         {lesson ? <Text style={styles.minutes}>{`${lesson.minutes} min`}</Text> : null}
       </View>
-      <Text style={styles.title} numberOfLines={2}>{lesson ? lesson.title : '[Free day]'}</Text>
+      <Text style={styles.title} numberOfLines={2}>{lesson ? lesson.title : 'Free day'}</Text>
       {lesson && topicLine ? (
         <View style={styles.details}>
           <View style={[styles.dot, { backgroundColor: topicColorHex(lesson.color) }]} />
