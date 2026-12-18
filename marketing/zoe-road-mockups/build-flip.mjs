@@ -1,4 +1,4 @@
-﻿// Direction experiment for the Road home. Variant A ("same scene, you travel down toward the meet") was picked.
+// Direction experiment for the Road home. Variant A ("same scene, you travel down toward the meet") was picked.
 // Outputs (new files only, nothing existing is touched):
 //   flip-a.html          Variant A, all three courses x {lesson 3 not started, today done}   [the deliverable]
 //   png-flip/a-{marathon,track,xc}-{home,done}.png   one PNG per phone, scale 2

@@ -1,4 +1,4 @@
-﻿// Copy of parts/marathon-props.mjs for the flip variants.
+// Copy of parts/marathon-props.mjs for the flip variants.
 // ctx.B.offset may return mirrored points (variant B); the MILE sign and water station are drawn upright
 // from their (possibly mirrored) base point exactly as before.
 // opts.finishY / opts.finishDepth: where the finish line sits (variant A moves it under the meet pin).
