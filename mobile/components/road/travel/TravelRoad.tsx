@@ -63,19 +63,33 @@ export type TravelRoadHandle = {
   scrollToDay: (index: number) => void;
 };
 
+/** What the travelling road needs of a road (Road Home's ActiveRoad, or the onboarding preview shaped like one). */
+export type TravelRoadData = Pick<ActiveRoad, 'course' | 'days' | 'today' | 'next_meet'>;
+
 type Props = {
-  road: ActiveRoad;
-  onAddMeet: () => void;
+  road: TravelRoadData;
+  onAddMeet?: () => void;
   /** Called with the focused whole day (index into `road.days`) whenever it changes. */
-  onFocusDay: (index: number) => void;
+  onFocusDay?: (index: number) => void;
   /** Docked over the scene's bottom edge (the card for the focused day). */
   children?: ReactNode;
+  /**
+   * Controlled mode: the fractional focus day (index into `road.days`). Renders no ScrollView, no chips and no static
+   * fallback; everything is positioned from this value. Used by the onboarding shot (TravelShot).
+   */
+  focus?: number;
+  /** `false` = controlled mode too (no input). Default true: Road Home's scroll-driven mode. */
+  interactive?: boolean;
+  /** Render at exactly this width (px) instead of measuring the parent. */
+  width?: number;
+  /** Controlled mode: called when Skia drawing throws, so the caller can show its own fallback. */
+  onError?: () => void;
 };
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 /** Index of today / the meet in `road.days`. */
-export function roadIndices(road: ActiveRoad): { today: number; meet: number | null } {
+export function roadIndices(road: TravelRoadData): { today: number; meet: number | null } {
   const today = Math.max(0, road.days.findIndex((d) => d.date === road.today.date));
   const meet = road.next_meet ? road.days.findIndex((d) => d.date === road.next_meet?.date) : -1;
   return { today, meet: meet >= 0 ? meet : null };
@@ -85,6 +99,15 @@ export function roadIndices(road: ActiveRoad): { today: number; meet: number | n
 
 export const TravelRoad = forwardRef<TravelRoadHandle, Props>(function TravelRoad(props, ref) {
   const S = getSkia();
+  if (props.focus !== undefined || props.interactive === false) {
+    // controlled: no static fallback here, the caller owns it
+    if (!S) return null;
+    return (
+      <SceneBoundary fallback={null} onError={props.onError}>
+        <SkiaTravelRoad S={S} {...props} handleRef={ref} />
+      </SceneBoundary>
+    );
+  }
   const fallback = <StaticFallback {...props} />;
   if (!S) return fallback;
   return (
@@ -94,26 +117,32 @@ export const TravelRoad = forwardRef<TravelRoadHandle, Props>(function TravelRoa
   );
 });
 
+const noop = () => {};
+
 /** The existing static scene: today's card, no travel. */
 function StaticFallback({ road, onAddMeet, onFocusDay, children }: Props) {
   const { today } = roadIndices(road);
   useEffect(() => {
-    onFocusDay(today);
+    onFocusDay?.(today);
   }, [today, onFocusDay]);
   return (
-    <RoadScene road={road} onAddMeet={onAddMeet}>
+    <RoadScene road={road} onAddMeet={onAddMeet ?? noop}>
       {children}
     </RoadScene>
   );
 }
 
-class SceneBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+class SceneBoundary extends Component<
+  { fallback: ReactNode; children: ReactNode; onError?: () => void },
+  { failed: boolean }
+> {
   state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
   }
   componentDidCatch(error: unknown) {
     if (__DEV__) console.warn('[road] travel scene failed, showing the static scene:', error);
+    this.props.onError?.();
   }
   render() {
     return this.state.failed ? this.props.fallback : this.props.children;
@@ -274,10 +303,14 @@ function SkiaTravelRoad({
   onFocusDay,
   children,
   handleRef,
+  focus,
+  interactive,
+  width: widthProp,
 }: Props & { S: SkiaModule; handleRef: Ref<TravelRoadHandle> }) {
+  const controlled = focus !== undefined || interactive === false;
   const win = useWindowDimensions();
   const [measured, setMeasured] = useState<number | null>(null);
-  const width = measured ?? win.width;
+  const width = widthProp ?? measured ?? win.width;
   const k = width / SCENE_W;
   const sceneH = Math.round(SCENE_H * k);
 
@@ -296,15 +329,15 @@ function SkiaTravelRoad({
     [course, road.days, todayIdx, meet, meetIdx, model],
   );
   const layout = useMemo(() => {
-    const l = new StopsLayout(geo, visuals.map((v) => v.spec), count, meetIdx != null);
-    l.settle(todayIdx);
+    const l = new StopsLayout(geo, visuals.map((v) => v.spec), count, meetIdx != null, controlled);
+    if (!controlled) l.settle(todayIdx);
     return l;
-  }, [geo, visuals, count, meetIdx, todayIdx]);
+  }, [geo, visuals, count, meetIdx, todayIdx, controlled]);
 
-  // pos = the one source of truth: fractional day index, driven by the scroll offset
+  // pos = the one source of truth: fractional day index, driven by the scroll offset (or by `focus` when controlled)
   const [pos, setPos] = useState(todayIdx);
   const [, setTick] = useState(0);
-  const f = clamp(pos, 0, Math.max(0, count - 1));
+  const f = clamp(controlled ? (focus ?? todayIdx) : pos, 0, Math.max(0, count - 1));
   const scrollRef = useRef<ScrollView>(null);
   const offsetRef = useRef(todayIdx * DAY_PX);
 
@@ -319,10 +352,11 @@ function SkiaTravelRoad({
 
   // start on (and follow) today
   useEffect(() => {
+    if (controlled) return;
     offsetRef.current = todayIdx * DAY_PX;
     setPos(todayIdx);
     scrollToDay(todayIdx, false);
-  }, [todayIdx, scrollToDay]);
+  }, [controlled, todayIdx, scrollToDay]);
 
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const y = e.nativeEvent.contentOffset.y;
@@ -335,8 +369,8 @@ function SkiaTravelRoad({
   const onFocusRef = useRef(onFocusDay);
   onFocusRef.current = onFocusDay;
   useEffect(() => {
-    onFocusRef.current(focusIdx);
-  }, [focusIdx]);
+    if (!controlled) onFocusRef.current?.(focusIdx);
+  }, [controlled, focusIdx]);
 
   // ---- per-frame work (plain JS + one Skia picture)
   const frames = layout.update(f);
@@ -374,7 +408,7 @@ function SkiaTravelRoad({
   const ringY = geo.Y(0);
 
   return (
-    <View onLayout={onLayout} style={styles.root}>
+    <View onLayout={widthProp ? undefined : onLayout} style={[styles.root, widthProp ? { width: widthProp } : null]}>
       <View style={{ width, height: sceneH, overflow: 'hidden', backgroundColor: colors.background }}>
         <StaticLayer S={S} assets={assets} k={k} width={width} height={sceneH} />
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -386,6 +420,7 @@ function SkiaTravelRoad({
         </View>
 
         {/* the native scroll view is the input: invisible content, one day = DAY_PX */}
+        {controlled ? null : (
         <ScrollView
           ref={scrollRef}
           style={StyleSheet.absoluteFill}
@@ -406,6 +441,7 @@ function SkiaTravelRoad({
             style={{ height: sceneH + Math.max(0, count - 1) * DAY_PX }}
           />
         </ScrollView>
+        )}
 
         {/* pins and labels, positioned per frame in scene units */}
         <View pointerEvents="none" style={[styles.overlay, { transform: [{ scale: k }] }]}>
@@ -426,9 +462,9 @@ function SkiaTravelRoad({
           })}
         </View>
 
-        {meetIdx == null ? <AddMeetMarker course={course} width={width} onAddMeet={onAddMeet} /> : null}
+        {!controlled && meetIdx == null && onAddMeet ? <AddMeetMarker course={course} width={width} onAddMeet={onAddMeet} /> : null}
 
-        {awayFromToday ? (
+        {!controlled && awayFromToday ? (
           <Pressable
             onPress={() => scrollToDay(todayIdx)}
             accessibilityRole="button"
@@ -440,7 +476,7 @@ function SkiaTravelRoad({
           </Pressable>
         ) : null}
 
-        {meet && meetIdx != null && meetChipOpacity > 0 ? (
+        {!controlled && meet && meetIdx != null && meetChipOpacity > 0 ? (
           <View pointerEvents="box-none" style={[styles.meetChipRow, { top: CARD_TOP * k - 14 }]}>
             <Pressable
               onPress={() => scrollToDay(meetIdx)}

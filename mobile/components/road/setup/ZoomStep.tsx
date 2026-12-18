@@ -14,6 +14,8 @@ import { loadRoadOnboarding } from '@/lib/road/onboarding';
 import type { Course, EventGroup, RoadDay } from '@/lib/road/types';
 import { colors, spacing } from '@/lib/theme';
 import { RoadSceneView, getSceneGeometry, type SceneReveal } from '../RoadScene';
+import { getSkia } from '../travel/skiaModule';
+import { TravelShot } from '../travel/TravelShot';
 import type { PreviewState } from './usePreview';
 import { ErrorNote, PrimaryButton, TextLinkButton } from './ui';
 
@@ -213,7 +215,21 @@ export function ZoomStep({ preview, onRetry, onContinue, eventGroup }: Props) {
   }, [preview.status, v]);
 
   // ---- the reveal, once the data, the layout and the motion setting are known -----------------------------------------
-  const canPlay = !!data && !!geo && reduceMotion !== null;
+  // With Skia available the reveal is the travelling-road shot (TravelShot); otherwise (or if it fails) the static reveal below.
+  const [shotFailed, setShotFailed] = useState(false);
+  const skiaOk = useMemo(() => getSkia() != null, []);
+  const useShot = skiaOk && !shotFailed && !!data && !!meet && !!course && reduceMotion !== null && !!box && (data?.days.length ?? 0) > 0;
+  useEffect(() => {
+    if (!useShot) return;
+    setDone(false);
+    v.footer.setValue(0);
+  }, [useShot, v]);
+  const onShotLanded = () => {
+    setDone(true);
+    timing(v.footer, 1, 450).start();
+  };
+
+  const canPlay = !!data && !!geo && reduceMotion !== null && !useShot;
   useEffect(() => {
     if (!canPlay) return;
     setDone(false);
@@ -305,7 +321,20 @@ export function ZoomStep({ preview, onRetry, onContinue, eventGroup }: Props) {
           </View>
         ) : (
           <>
-            {geo && cameraStyle && course ? (
+            {useShot && data && meet && course && box ? (
+              <TravelShot
+                days={data.days}
+                meet={meet}
+                course={course}
+                box={box}
+                reduceMotion={reduceMotion === true}
+                meetName={meetName}
+                dateLine={dateLine}
+                onLanded={onShotLanded}
+                onFail={() => setShotFailed(true)}
+              />
+            ) : null}
+            {!useShot && geo && cameraStyle && course ? (
               <Animated.View
                 pointerEvents="none"
                 style={[
@@ -327,7 +356,7 @@ export function ZoomStep({ preview, onRetry, onContinue, eventGroup }: Props) {
               </Animated.View>
             ) : null}
 
-            <View style={styles.panelHost} pointerEvents="none">
+            <View style={[styles.panelHost, useShot && styles.hidden]} pointerEvents="none">
               <Animated.View style={[styles.panel, { opacity: v.panel }]}>
                 <Animated.View style={[styles.panelText, fadeStyle(v.intro)]}>
                   <Text style={styles.eyebrow}>[This is your first meet]</Text>
@@ -384,6 +413,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     overflow: 'hidden',
   },
+  hidden: { display: 'none' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.lg },
   sceneWrap: { position: 'absolute' },
   panelHost: { position: 'absolute', top: PANEL_TOP, left: 14, right: 14, height: PANEL_H },

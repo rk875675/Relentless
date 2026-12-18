@@ -57,6 +57,11 @@ export class StopsLayout {
     specs: StopSpec[],
     private readonly count: number,
     private readonly hasMeet: boolean,
+    /**
+     * Shot mode (no docked card): each label flashes in and out as its stop passes the focus spot, with no easing state,
+     * so a frame is a pure function of the focus day.
+     */
+    private readonly flash = false,
   ) {
     for (const s of specs) this.specs.set(s.i, s);
   }
@@ -122,21 +127,28 @@ export class StopsLayout {
           : fitL
             ? 'L'
             : st.side;
-      const near = Math.abs(q) < 0.5; // the docked card carries the focused day
-      let target = near ? 0 : q < -1.4 ? clamp((q + 2.6) / 1.2, 0, 1) : 1;
-      if (q > 2.2) target = clamp((2.9 - q) / 0.7, 0, 1); // labels would run under the card
-      if (want !== st.side) {
-        st.flip = want;
-        target = 0;
-      }
-      st.alpha += (target - st.alpha) * 0.3;
-      if (Math.abs(target - st.alpha) < 0.01) st.alpha = target;
-      if (st.flip && st.alpha < 0.03) {
-        st.side = st.flip;
+      if (this.flash) {
+        const a = clamp(1 - Math.abs(q) / 1.0, 0, 1);
+        st.side = want;
         st.flip = null;
+        st.target = st.alpha = a * a * (3 - 2 * a);
+      } else {
+        const near = Math.abs(q) < 0.5; // the docked card carries the focused day
+        let target = near ? 0 : q < -1.4 ? clamp((q + 2.6) / 1.2, 0, 1) : 1;
+        if (q > 2.2) target = clamp((2.9 - q) / 0.7, 0, 1); // labels would run under the card
+        if (want !== st.side) {
+          st.flip = want;
+          target = 0;
+        }
+        st.alpha += (target - st.alpha) * 0.3;
+        if (Math.abs(target - st.alpha) < 0.01) st.alpha = target;
+        if (st.flip && st.alpha < 0.03) {
+          st.side = st.flip;
+          st.flip = null;
+        }
+        st.target = target;
+        if (st.alpha !== target) this.busy = true;
       }
-      st.target = target;
-      if (st.alpha !== target) this.busy = true;
 
       const left = st.side === 'L';
       let edge: number;

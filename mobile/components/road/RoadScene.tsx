@@ -782,7 +782,7 @@ export function RoadSceneView({
 }
 
 type Props = {
-  road: ActiveRoad;
+  road: Pick<ActiveRoad, 'course' | 'days' | 'today' | 'next_meet'>;
   onAddMeet: () => void;
   /** Docked over the scene's bottom edge (the Today / Done card). */
   children?: ReactNode;

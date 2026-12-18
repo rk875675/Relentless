@@ -107,6 +107,52 @@ if (args.includes('--sweep')) {
   process.exit(0);
 }
 
+// --shot: frames of the onboarding shot (TravelShot timeline) with the camera push, flash labels and a stand-in panel
+if (args.includes('--shot')) {
+  fs.copyFileSync(path.join(TRAVEL, 'shotTiming.ts'), path.join(tmp, 'shotTiming.ts'));
+  fs.writeFileSync(path.join(tmp, 'shotTiming.js'), sucrase.transform(fs.readFileSync(path.join(TRAVEL, 'shotTiming.ts'), 'utf8'), { transforms: ['typescript', 'imports'] }).code);
+  const { shotFocus, shotCamera, shotDurationMs, SHOT_HOLD_MS } = R('./shotTiming');
+  const N = Number(opt('--meet') ?? 14);
+  const TITLES = ['Remembering Your Why', 'Building Your Pre-Race Routine', 'Cue Words', 'Set Your Week', 'Key Workout Plan', 'Reframe Practice', 'End of Week Reflection', 'Night Before Race Check-in'];
+  for (const course of (courses.length ? courses : ['marathon'])) {
+    const model = R(`./models/${course}`).default;
+    const geo = createGeometry(model);
+    const world = createWorld(S, geo, createAssets(S, model));
+    const specs = Array.from({ length: N + 1 }, (_, i) => ({ i, pref: i % 2 ? 'L' : 'R', w: 110, h: 40 }));
+    const layout = new StopsLayout(geo, specs, N + 1, true, true);
+    const T = shotDurationMs(N);
+    const marks = [['hold', 400], ['25', SHOT_HOLD_MS + 0.25 * T], ['50', SHOT_HOLD_MS + 0.5 * T], ['75', SHOT_HOLD_MS + 0.75 * T], ['landing', SHOT_HOLD_MS + 0.97 * T], ['final', SHOT_HOLD_MS + T]];
+    for (const [name, t] of marks) {
+      const f = shotFocus(N, t), cam = shotCamera(N, t);
+      const pic = world.draw(f, { today: 0, meet: N });
+      const frames = layout.update(f);
+      const pins = frames.map(fr => {
+        const cx = fr.x, cy = fr.y - 24 * fr.s * 1.3, col = fr.i === N ? '#ECCB5B' : fr.i === 0 ? '#7059B8' : '#3A3A40';
+        let s = `<g opacity="${fr.pe}"><ellipse cx="${fr.x}" cy="${fr.y}" rx="${14 * fr.s * 1.3}" ry="${7 * fr.s * 1.3}" fill="#111114"/><path d="M${cx} ${fr.y}L${cx - 20 * fr.s * 1.3} ${cy}A${20 * fr.s * 1.3} ${20 * fr.s * 1.3} 0 1 1 ${cx + 20 * fr.s * 1.3} ${cy}Z" fill="${col}" stroke="#8C8C94" stroke-width="1"/></g>`;
+        const l = fr.label;
+        if (l && l.opacity > 0.02) {
+          const right = l.side === 'L', x = right ? l.left + 150 : l.left;
+          s += `<g opacity="${l.opacity}" transform="translate(${x} ${l.top}) scale(${l.scale})"><text x="0" y="12" font-family="Segoe UI,sans-serif" font-size="10.5" font-weight="700" fill="${fr.i === N ? '#ECCB5B' : '#9B82D4'}" text-anchor="${right ? 'end' : 'start'}">${fr.i === N ? 'RACE · JAN 31' : fr.i === 0 ? 'TODAY · 3 MIN' : 'LESSON · 3 MIN'}</text><text x="0" y="29" font-family="Segoe UI,sans-serif" font-size="14" font-weight="700" fill="#fff" text-anchor="${right ? 'end' : 'start'}">${fr.i === N ? 'Riverfront Marathon' : TITLES[fr.i % TITLES.length]}</text></g>`;
+        }
+        return s;
+      }).join('');
+      const day = Math.round(f) + 1;
+      const panel = t < SHOT_HOLD_MS ? ['[This is your first meet]', 'Riverfront Marathon', 'JAN 31  ·  [14 days away]'] : name === 'final' ? ['[Day 1 starts today]', '[Your road to Riverfront Marathon is set]', ''] : ['[Calibrating your road…]', `Day ${day}`, ''];
+      const scene = `<svg x="0" y="0" width="393" height="574" viewBox="0 0 393 574"><rect width="393" height="574" fill="#1A1A1B"/>${nested(model.bgSvg)}${model.roadSvg ? nested(model.roadSvg) : ''}${pic.frag}<ellipse cx="${geo.cx(geo.Y(0))}" cy="${geo.Y(0)}" rx="30" ry="15" fill="#7059B833" stroke="#9B82D4" stroke-opacity=".7"/>${pins}</svg>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="393" height="620" viewBox="0 0 393 620"><rect width="393" height="620" fill="#1A1A1B"/><g transform="translate(0 94)"><g transform="translate(196.5 ${162 + 0}) translate(0 ${cam.drift}) scale(${cam.scale}) translate(-196.5 -162)">${scene}</g></g><rect x="14" y="12" width="365" height="80" rx="16" fill="#161618" fill-opacity=".9" stroke="#fff2"/><g font-family="Segoe UI,sans-serif" text-anchor="middle"><text x="196.5" y="38" font-size="12.5" font-weight="700" fill="${t < SHOT_HOLD_MS ? '#ECCB5B' : '#9B82D4'}">${panel[0]}</text><text x="196.5" y="66" font-size="${panel[1].startsWith('Day') ? 26 : 19}" font-weight="800" fill="#fff">${panel[1]}</text><text x="196.5" y="84" font-size="13" fill="#8C8C94">${panel[2]}</text></g></svg>`;
+      const html = path.join(DIR, `.shot-${process.pid}.html`);
+      fs.writeFileSync(html, `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#1A1A1B}svg{display:block}</style>${svg}`);
+      const prof = path.join(tmp, `profile-${process.pid}`);
+      const out = path.join(outDir, `shot-${course === 'marathon' ? '' : course + '-'}${name}.png`);
+      try {
+        execFileSync(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', `--user-data-dir=${prof}`, '--force-device-scale-factor=2', '--window-size=393,620', '--virtual-time-budget=3000', `--screenshot=${out}`, pathToFileURL(html).href], { stdio: 'ignore', timeout: 60000 });
+      } finally { fs.rmSync(html, { force: true }); fs.rmSync(prof, { recursive: true, force: true }); }
+      console.log(`${course} shot ${name} (t=${Math.round(t)}ms, focus ${f.toFixed(2)}, scale ${cam.scale.toFixed(3)}) -> ${out}`);
+    }
+  }
+  process.exit(0);
+}
+
 for (const course of (courses.length ? courses : ['marathon', 'track', 'xc'])) {
   const model = R(`./models/${course}`).default;
   const geo = createGeometry(model);
