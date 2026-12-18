@@ -1,0 +1,72 @@
+diff --git a/node_modules/@shopify/react-native-skia/lib/commonjs/external/reanimated/useVideoLoading.js b/node_modules/@shopify/react-native-skia/lib/commonjs/external/reanimated/useVideoLoading.js
+index 01dfcfb..79ab267 100644
+--- a/node_modules/@shopify/react-native-skia/lib/commonjs/external/reanimated/useVideoLoading.js
++++ b/node_modules/@shopify/react-native-skia/lib/commonjs/external/reanimated/useVideoLoading.js
+@@ -8,7 +8,8 @@ var _react = require("react");
+ var _skia = require("../../skia");
+ var _ReanimatedProxy = _interopRequireDefault(require("./ReanimatedProxy"));
+ function _interopRequireDefault(e) { return e && e.__esModule ? e : { default: e }; }
+-const runtime = _ReanimatedProxy.default.createWorkletRuntime("video-metadata-runtime");
++// Created on first use: touching Reanimated at import time throws when it isn't installed.
++let runtime = null;
+ const useVideoLoading = source => {
+   const {
+     runOnJS
+@@ -22,6 +23,9 @@ const useVideoLoading = source => {
+   }, [runOnJS]);
+   (0, _react.useEffect)(() => {
+     if (source) {
++      if (!runtime) {
++        runtime = _ReanimatedProxy.default.createWorkletRuntime("video-metadata-runtime");
++      }
+       _ReanimatedProxy.default.runOnRuntime(runtime, cb)(source);
+     }
+   }, [cb, source]);
+diff --git a/node_modules/@shopify/react-native-skia/lib/module/external/reanimated/useVideoLoading.js b/node_modules/@shopify/react-native-skia/lib/module/external/reanimated/useVideoLoading.js
+index 307e745..00dab2d 100644
+--- a/node_modules/@shopify/react-native-skia/lib/module/external/reanimated/useVideoLoading.js
++++ b/node_modules/@shopify/react-native-skia/lib/module/external/reanimated/useVideoLoading.js
+@@ -1,7 +1,8 @@
+ import { useCallback, useEffect, useState } from "react";
+ import { Skia } from "../../skia";
+ import Rea from "./ReanimatedProxy";
+-const runtime = Rea.createWorkletRuntime("video-metadata-runtime");
++// Created on first use: touching Reanimated at import time throws when it isn't installed.
++let runtime = null;
+ export const useVideoLoading = source => {
+   const {
+     runOnJS
+@@ -15,6 +16,9 @@ export const useVideoLoading = source => {
+   }, [runOnJS]);
+   useEffect(() => {
+     if (source) {
++      if (!runtime) {
++        runtime = Rea.createWorkletRuntime("video-metadata-runtime");
++      }
+       Rea.runOnRuntime(runtime, cb)(source);
+     }
+   }, [cb, source]);
+diff --git a/node_modules/@shopify/react-native-skia/src/external/reanimated/useVideoLoading.ts b/node_modules/@shopify/react-native-skia/src/external/reanimated/useVideoLoading.ts
+index 58c64b6..d6283d8 100644
+--- a/node_modules/@shopify/react-native-skia/src/external/reanimated/useVideoLoading.ts
++++ b/node_modules/@shopify/react-native-skia/src/external/reanimated/useVideoLoading.ts
+@@ -5,7 +5,8 @@ import { Skia } from "../../skia";
+ 
+ import Rea from "./ReanimatedProxy";
+ 
+-const runtime = Rea.createWorkletRuntime("video-metadata-runtime");
++// Created on first use: touching Reanimated at import time throws when it isn't installed.
++let runtime: ReturnType<typeof Rea.createWorkletRuntime> | null = null;
+ 
+ type VideoSource = string | null;
+ 
+@@ -22,6 +23,9 @@ export const useVideoLoading = (source: VideoSource) => {
+   );
+   useEffect(() => {
+     if (source) {
++      if (!runtime) {
++        runtime = Rea.createWorkletRuntime("video-metadata-runtime");
++      }
+       Rea.runOnRuntime(runtime, cb)(source);
+     }
+   }, [cb, source]);
