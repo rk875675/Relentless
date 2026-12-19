@@ -24,6 +24,8 @@ import {
   useState,
 } from 'react';
 import {
+  Animated,
+  Easing,
   type GestureResponderEvent,
   type LayoutChangeEvent,
   type PanResponderGestureState,
@@ -45,7 +47,7 @@ import { AddMeetLabel, ANCHORS, CARD_SIDE_INSET, CARD_TOP, GOLD, Pin, RoadScene,
 import { createGeometry, type Geometry } from './geometry';
 import { createAssets, createWorld, type Assets, type World } from './world';
 import { buildVisuals, raceTagFor, type DayVisual } from './dayVisuals';
-import { hitStop, LABEL_BOX_W, StopsLayout, type StopFrame } from './stops';
+import { hitStop, StopsLayout, type StopFrame } from './stops';
 import { getSkia, type SkiaModule } from './skiaModule';
 import type { TravelModel } from './types';
 import marathonModel from './models/marathon';
@@ -324,11 +326,12 @@ const LabelBody = memo(function LabelBody({ vis, right, M }: { vis: DayVisual; r
             key={i}
             style={[
               styles.eyebrow,
+              vis.meet && styles.eyebrowMeet,
               shadow,
               {
-                fontSize: (vis.faint ? 9.5 : 10.5) * M,
-                lineHeight: (vis.faint ? 12 : 13) * M,
-                letterSpacing: 0.5 * M,
+                fontSize: (vis.meet ? 11.5 : vis.faint ? 9.5 : 10.5) * M,
+                lineHeight: (vis.meet ? 14 : vis.faint ? 12 : 13) * M,
+                letterSpacing: (vis.meet ? 0.8 : 0.5) * M,
                 color: seg.color,
               },
             ]}
@@ -344,8 +347,9 @@ const LabelBody = memo(function LabelBody({ vis, right, M }: { vis: DayVisual; r
             styles.title,
             shadow,
             vis.strong && styles.titleStrong,
+            vis.meet && styles.titleMeet,
             vis.faint && styles.titleFaint,
-            { fontSize: (vis.faint ? 12.5 : 14) * M, lineHeight: (vis.faint ? 15.5 : 17) * M },
+            { fontSize: (vis.meet ? 17 : vis.faint ? 12.5 : 14) * M, lineHeight: (vis.meet ? 21 : vis.faint ? 15.5 : 17) * M },
             right && styles.textRight,
           ]}
           numberOfLines={2}
@@ -357,6 +361,63 @@ const LabelBody = memo(function LabelBody({ vis, right, M }: { vis: DayVisual; r
         ) : null}
       </View>
     </>
+  );
+});
+
+/**
+ * Soft gold glow on the ground under the meet's pin, with a slow, subtle pulse. The pulse runs on the native thread
+ * (Animated, native driver: opacity + scale only), so it costs no JS per frame; position and size follow the pin.
+ */
+const GLOW_GOLD = '236, 203, 91';
+const MeetGlow = memo(function MeetGlow({ x, y, w, k, opacity }: { x: number; y: number; w: number; k: number; opacity: number }) {
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 1900, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0, duration: 1900, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  const ringScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.14] });
+  const ringOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.9, 0.35] });
+  const haloOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.75, 1] });
+  const ew = w * k;
+  const eh = ew / 2;
+  const disc = (scale: number, alpha: number) => ({
+    position: 'absolute' as const,
+    left: ew * ((1 - scale) / 2),
+    top: eh * ((1 - scale) / 2),
+    width: ew * scale,
+    height: eh * scale,
+    borderRadius: ew * scale,
+    backgroundColor: `rgba(${GLOW_GOLD}, ${alpha})`,
+  });
+  return (
+    <View
+      pointerEvents="none"
+      style={{ position: 'absolute', left: snap(x * k - ew / 2), top: snap(y * k - eh / 2), width: ew, height: eh, opacity }}
+    >
+      <Animated.View style={[StyleSheet.absoluteFill, { opacity: haloOpacity }]}>
+        <View style={disc(2.1, 0.05)} />
+        <View style={disc(1.55, 0.08)} />
+        <View style={disc(1, 0.14)} />
+      </Animated.View>
+      <Animated.View
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            borderRadius: ew,
+            borderWidth: 1.2 * k,
+            borderColor: `rgba(${GLOW_GOLD}, 0.7)`,
+            opacity: ringOpacity,
+            transform: [{ scale: ringScale }],
+          },
+        ]}
+      />
+    </View>
   );
 });
 
@@ -373,8 +434,8 @@ function StopView({ fr, vis, k, still }: { fr: StopFrame; vis: DayVisual; k: num
   if (lab && lab.opacity > 0.01) {
     const lf = fit(lab.scale, still);
     const M = k * lf.L; // points per label unit
-    const bw = LABEL_BOX_W * M;
-    const edgeR = (lab.left + LABEL_BOX_W) * k; // right-side labels keep their right edge fixed
+    const bw = lab.boxW * M;
+    const edgeR = (lab.left + lab.boxW) * k; // right-side labels keep their right edge fixed
     label = (
       <View
         pointerEvents="none"
@@ -715,6 +776,10 @@ function SkiaTravelRoad({
   const labelCeiling = controlled ? Infinity : coverTop - 4 - (showMeetChip ? ((CHIP_H + CHIP_GAP) / k) * meetChipOpacity : 0);
   const frames = layout.update(f, labelCeiling);
   framesRef.current = frames;
+  let meetFrame: StopFrame | undefined;
+  if (meetIdx != null) {
+    for (let n = 0; n < frames.length; n++) if (frames[n].i === meetIdx) meetFrame = frames[n];
+  }
   // exact (never-scaled) pins and labels whenever the road is not moving; see fit()
   const prevFRef = useRef(f);
   const still = Math.abs(f - Math.round(f)) < 0.004 || f === prevFRef.current;
@@ -771,6 +836,9 @@ function SkiaTravelRoad({
               },
             ]}
           />
+          {meetFrame && meetFrame.pe > 0.02 ? (
+            <MeetGlow x={meetFrame.x} y={meetFrame.y} w={52 * meetFrame.s * 1.5} k={k} opacity={meetFrame.pe} />
+          ) : null}
           {frames.map((fr) => {
             const vis = visuals[fr.i];
             return vis ? <StopView key={fr.i} fr={fr} vis={vis} k={k} still={still} /> : null;
@@ -856,9 +924,11 @@ const styles = StyleSheet.create({
   eyebrowRow: { flexDirection: 'row', alignItems: 'center' },
   rowEnd: { justifyContent: 'flex-end' },
   eyebrow: { fontWeight: '700' },
+  eyebrowMeet: { fontWeight: '800' },
   titleRow: { flexDirection: 'row', alignItems: 'center', maxWidth: '100%' },
   title: { flexShrink: 1, fontWeight: '600', color: '#ECECF2' },
   titleStrong: { fontWeight: '700', color: colors.textPrimary },
+  titleMeet: { fontWeight: '800' },
   titleFaint: { color: '#D2D2DA' },
   textRight: { textAlign: 'right' },
   meetChipRow: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },

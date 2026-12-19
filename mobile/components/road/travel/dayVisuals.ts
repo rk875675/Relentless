@@ -4,7 +4,7 @@ import { topicColorHex } from '@/lib/road/colors';
 import { diffDays, monthDayUpper } from '@/lib/road/format';
 import type { Course, Meet, RoadDay } from '@/lib/road/types';
 import type { PinKind } from '../RoadScene';
-import type { StopSpec } from './stops';
+import { LABEL_BOX_W, MEET_BOX_W, type StopSpec } from './stops';
 
 const GOLD = '#ECCB5B';
 
@@ -20,6 +20,8 @@ export interface DayVisual {
   strong: boolean;
   faint: boolean;
   dim: boolean;
+  /** the meet stop: gold, larger label */
+  meet: boolean;
   spec: StopSpec;
 }
 
@@ -37,7 +39,7 @@ export function wrapTitle(t: string): string {
 export function raceTagFor(course: Course, meet: Meet): string {
   const date = monthDayUpper(meet.date);
   if (meet.kind === 'time_trial') return `TIME TRIAL · ${date}`;
-  return `${course === 'marathon' ? 'RACE' : 'MEET'} · ${date}`;
+  return `${course === 'marathon' ? 'RACE DAY' : 'MEET'} · ${date}`;
 }
 
 export function buildVisuals(
@@ -110,9 +112,27 @@ export function buildVisuals(
 
     const lines = wrapTitle(title).split('\n');
     const eyebrowLen = eyebrow.reduce((n, s) => n + s.text.length + 1, 0);
-    const w = Math.min(150, Math.max(eyebrowLen * 6.9, ...lines.map((l) => l.length * 7.4)) + (check ? 14 : 0));
-    const h = 13 + 3 + lines.length * 17;
+    const isStar = isMeet && meet != null;
+    // the meet's label is bigger (see LabelBody) and gets a wider box
+    const boxW = isStar ? MEET_BOX_W : LABEL_BOX_W;
+    const w = isStar
+      ? Math.min(boxW, Math.max(eyebrowLen * 8.1, ...lines.map((l) => l.length * 9.6)))
+      : Math.min(boxW, Math.max(eyebrowLen * 6.9, ...lines.map((l) => l.length * 7.4)) + (check ? 14 : 0));
+    const h = isStar ? 14 + 3 + lines.length * 21 : 13 + 3 + lines.length * 17;
     const pref: 'L' | 'R' = sides === 'alt' ? (i % 2 ? 'L' : 'R') : isMeet ? 'L' : 'R';
-    return { kind, pinOpacity, backing, dotColor, eyebrow, title: lines.join('\n'), check, strong, faint, dim, spec: { i, pref, w, h } };
+    return {
+      kind,
+      pinOpacity,
+      backing,
+      dotColor,
+      eyebrow,
+      title: lines.join('\n'),
+      check,
+      strong,
+      faint,
+      dim,
+      meet: isStar,
+      spec: { i, pref, w, h, boxW, meet: isStar },
+    };
   });
 }

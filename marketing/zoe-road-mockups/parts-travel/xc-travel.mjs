@@ -77,7 +77,7 @@ export function build() {
     const inner = `<ellipse cx="0" cy="0" rx="${r1(w * 0.9)}" ry="${r1(w * 0.22)}" fill="#0E1511" fill-opacity="0.6"/>` +
       `<rect x="${r1(-Math.max(0.6, w * 0.06))}" y="${r1(base)}" width="${r1(Math.max(1.2, w * 0.12))}" height="${r1(-base)}" fill="#2E2822"/>` +
       `<path d="${half(-1)}" fill="${lit}"/><path d="${half(1)}" fill="${shd}"/>`;
-    props.push({ sprite: addSprite(inner, [-w, top, w, w * 0.22]), row, k: rr(dx * 100) / 100, ref: rf, period });
+    props.push({ sprite: addSprite(inner, [-w, top, w, w * 0.22]), row, k: rr(dx * 100) / 100, ref: rf, period, endsAtMeet: true });
   };
   const hardwood = (z, xAbs, tall, period) => {
     const dx = xAbs - trailX(z), { kk, row, ref: rf } = ref(z, dx);
@@ -87,7 +87,7 @@ export function build() {
       `<rect x="${r1(-Math.max(0.6, w * 0.05))}" y="${r1(cy + h * 0.2)}" width="${r1(Math.max(1.2, w * 0.1))}" height="${r1(-cy - h * 0.2)}" fill="#2E2822"/>` +
       `<ellipse cx="${r1(w * 0.08)}" cy="${r1(cy + h * 0.06)}" rx="${r1(w * 0.82)}" ry="${r1(h * 0.32)}" fill="${shd}"/>` +
       `<ellipse cx="${r1(-w * 0.16)}" cy="${r1(cy - h * 0.06)}" rx="${r1(w * 0.62)}" ry="${r1(h * 0.26)}" fill="${lit}"/>`;
-    props.push({ sprite: addSprite(inner, [-w * 0.82, cy - h * 0.32, w * 0.9, w * 0.16]), row, k: rr(dx * 100) / 100, ref: rf, period });
+    props.push({ sprite: addSprite(inner, [-w * 0.82, cy - h * 0.32, w * 0.9, w * 0.16]), row, k: rr(dx * 100) / 100, ref: rf, period, endsAtMeet: true });
   };
   const shrub = (z, xAbs, wd, period) => {
     const dx = xAbs - trailX(z), { kk, row, ref: rf } = ref(z, dx);
@@ -95,14 +95,14 @@ export function build() {
     const inner = `<ellipse cx="0" cy="0" rx="${r1(s)}" ry="${r1(s * 0.3)}" fill="#101814" fill-opacity="0.5"/>` +
       `<ellipse cx="0" cy="${r1(-s * 0.26)}" rx="${r1(s * 0.82)}" ry="${r1(s * 0.4)}" fill="#1E3428"/>` +
       `<ellipse cx="${r1(-s * 0.2)}" cy="${r1(-s * 0.4)}" rx="${r1(s * 0.46)}" ry="${r1(s * 0.26)}" fill="#2A4636"/>`;
-    props.push({ sprite: addSprite(inner, [-s, -s * 0.66, s, s * 0.3]), row, k: rr(dx * 100) / 100, ref: rf, period });
+    props.push({ sprite: addSprite(inner, [-s, -s * 0.66, s, s * 0.3]), row, k: rr(dx * 100) / 100, ref: rf, period, endsAtMeet: true });
   };
   const flag = (z, side, col, period, shift) => {
     const dx = side * (TW / 2 + 0.4), { kk, row, ref: rf } = ref(z, dx);
     const h = 0.85 * kk, fw = 0.34 * kk, fh = 0.23 * kk;
     const inner = `<path d="M0 0L0 ${r1(-h)}" stroke="#8A8F96" stroke-width="${r1(Math.max(0.7, 0.03 * kk))}"/>` +
       `<path d="M0 ${r1(-h)}l${r1(-side * fw)} ${r1(fh * 0.45)}l${r1(side * fw)} ${r1(fh * 0.55)}Z" fill="${col}" fill-opacity="0.9"/>`;
-    props.push({ sprite: addSprite(inner, [Math.min(0, -side * fw), -h, Math.max(0, -side * fw), 0], 1), row, k: rr(dx * 100) / 100, ref: rf, period, shift });
+    props.push({ sprite: addSprite(inner, [Math.min(0, -side * fw), -h, Math.max(0, -side * fw), 0], 1), row, k: rr(dx * 100) / 100, ref: rf, period, shift, endsAtMeet: true });
   };
   const tent = (z, dx0, roof, period) => {
     const dx = dx0, { kk, row, ref: rf } = ref(z, dx);
@@ -115,7 +115,7 @@ export function build() {
       `<path d="M0 ${r1(peak)}L${r1(w / 2)} ${r1(eave)}H${r1(w * 0.08)}Z" fill="#000" fill-opacity="0.18"/>` +
       `<rect x="${r1(-w / 2)}" y="${r1(eave)}" width="${r1(w)}" height="${r1(val)}" fill="${roof}"/>` +
       `<rect x="${r1(-w / 2)}" y="${r1(eave + val)}" width="${r1(w)}" height="0.8" fill="#000" fill-opacity="0.35"/>`;
-    props.push({ sprite: addSprite(inner, [-w / 2, peak, w / 2, w * 0.09]), row, k: rr(dx * 100) / 100, ref: rf, period });
+    props.push({ sprite: addSprite(inner, [-w / 2, peak, w / 2, w * 0.09]), row, k: rr(dx * 100) / 100, ref: rf, period, endsAtMeet: true });
   };
 
   // trees and shrubs near the trail
@@ -138,19 +138,70 @@ export function build() {
       `<rect x="-1" y="${r1(-h + bh * 0.5)}" width="2" height="${r1(h - bh * 0.5)}" rx="1" fill="#4A505A"/>` +
       `<rect x="${r1(-bw / 2)}" y="${r1(-h)}" width="${r1(bw)}" height="${r1(bh)}" rx="${r1(bh * 0.36)}" fill="#22282B" stroke="#41494F" stroke-width="1"/>`;
     props.push({
-      sprite: addSprite(inner, [-bw / 2, -h, bw / 2, 0.06 * kk]), row, k: rr(dx * 100) / 100, ref: rf, period: 13, endsAtMeet: false,
+      sprite: addSprite(inner, [-bw / 2, -h, bw / 2, 0.06 * kk]), row, k: rr(dx * 100) / 100, ref: rf, period: 13, endsAtMeet: true,
       texts: [{ s: '2 MI', x: 0, y: r1(-h + bh * 0.54), size: r1(bh * 0.48), weight: 800, spacing: 0.5, color: C.text }],
     });
   }
 
   /* ---------------- finish (own layer; with a meet only) ---------------- */
+  // Sprites below are authored in decimetres (10 units = 1 m); `ref` scales them to the trail (px per metre at the row).
   const hw = TW / 2 + 0.5;
+  const HUE = { blue: C.blue, cream: C.cream, gold: C.goldLight };
+  const D = (inner, bbox, pad) => addSprite(inner, bbox, pad);
+  const stakeFlag = hue => D(`<ellipse cx="0" cy="0.6" rx="2.6" ry="0.9" fill="#0D1611" fill-opacity="0.6"/><rect x="-0.45" y="-13" width="0.9" height="13" rx="0.4" fill="#8A8F96"/><path d="M0.45 -12.6h7.2l-2 2.5l2 2.5h-7.2Z" fill="${hue}" fill-opacity="0.95"/>`, [-1, -14, 8, 2], 0.5);
+  const flags = { blue: stakeFlag(C.blue), cream: stakeFlag(C.cream), gold: stakeFlag(C.goldLight) };
+  const tentDm = roof => D(`<ellipse cx="0" cy="2" rx="19" ry="3.4" fill="#0A130F" fill-opacity="0.6"/><path d="M-14 -20V0M14 -20V0" stroke="#5A5F66" stroke-width="1.1"/><path d="M-15.5 -20L-4 -29H4L15.5 -20Z" fill="${roof}"/><path d="M0 -29L15.5 -20H5Z" fill="#000" fill-opacity="0.2"/><rect x="-15.5" y="-20" width="31" height="3.4" fill="${roof}"/><rect x="-15.5" y="-16.8" width="31" height="0.9" fill="#000" fill-opacity="0.35"/><rect x="-11" y="-10" width="22" height="10" rx="1" fill="#0F1612" fill-opacity="0.85"/>`, [-19, -30, 19, 5]);
+  const tents = [tentDm('#2F5480'), tentDm('#8E8676'), tentDm('#7E6A2E')];
+  const tableDm = D(`<ellipse cx="0" cy="1.5" rx="13" ry="2.6" fill="#0A130F" fill-opacity="0.55"/><rect x="-12" y="-8" width="24" height="8" rx="0.8" fill="#22385A"/><rect x="-12" y="-8" width="24" height="1.1" fill="${C.blue}" fill-opacity="0.55"/><path d="${Array.from({ length: 6 }, (_, i) => `M${r1(-9.5 + i * 3.8)} -8l-0.3 -3.2h2.6l-0.3 3.2Z`).join('')}" fill="${C.cream}" fill-opacity="0.82"/>`, [-13, -12, 13, 4]);
+  const coneDm = hue => D(`<ellipse cx="0" cy="0.5" rx="3.4" ry="1.2" fill="#0A130F" fill-opacity="0.5"/><path d="M-2.2 0L0 -7.4L2.2 0Z" fill="${hue}" fill-opacity="0.9"/><rect x="-1.2" y="-4" width="2.4" height="1" fill="#F0E8D0" fill-opacity="0.8"/>`, [-3.5, -8, 3.5, 2], 0.5);
+  const cones = [coneDm(C.blue), coneDm(C.cream), coneDm(C.goldLight)];
+  const fground = [];
+  const under = [];
+  const over = [];
+  const FY = (yOff, k, sprite, extra = {}) => ({ sprite, k, yOff, ref: 12, ...extra });
+  const kr = hw + 1.0;                                  // chute half-width (rope line)
+  const ropeCol = '#C9C3B2';
+  const CH = 240;                                       // chute length beyond the line (rows)
+  // -- approach: a rope funnel narrowing into the line, flagged stakes along it (gold ones come in over the last days);
+  //    after the line the chute carries on between its ropes
+  for (const s of [-1, 1]) {
+    fground.push({ t: 'l', k: s * 6.2, k1: s * kr, y0: -170, y1: 4, c: '#0A130F', a: 0.5, w: 1.6 });
+    fground.push({ t: 'l', k: s * 6.2, k1: s * kr, y0: -170, y1: 4, c: ropeCol, a: 0.75, w: 1, lift: 0.9 });
+    fground.push({ t: 'l', k: s * kr, y0: 4, y1: CH, c: '#0A130F', a: 0.5, w: 1.6 });
+    fground.push({ t: 'l', k: s * kr, y0: 4, y1: CH, c: ropeCol, a: 0.75, w: 1, lift: 0.9 });
+    fground.push({ t: 'q', k0: s * (hw - 0.12), k1: s * (hw + 0.04), y0: -150, y1: 6, c: C.goldLight, a: 0.8, g: true });
+  }
+  const hueSeq = ['blue', 'cream', 'blue', 'cream', 'blue', 'cream'];
+  let n = 0;
+  for (let y = -160; y <= 0; y += 26, n++) for (const s of [-1, 1]) {
+    const k = s * (6.2 + (kr - 6.2) * ((y + 170) / 174));
+    over.push(FY(y, k, flags[hueSeq[(n + (s > 0 ? 1 : 0)) % 6]], { ref: 18 }));
+    if (n % 2 === 0) over.push(FY(y + 13, s * (6.2 + (kr - 6.2) * ((y + 183) / 174)), flags.gold, { g: true, ref: 18 }));
+  }
+  for (let y = 24; y <= CH; y += 44) for (const s of [-1, 1]) over.push(FY(y, s * kr, flags[hueSeq[((y - 24) / 44 | 0) % 6]], { ref: 18 }));
+  // spectators along the approach, outside the funnel
+  fground.push({ t: 'd', ks: [-8.2, -7.4, 7.4, 8.2], y0: -150, y1: -6, step: 9, r: 0.19, c: ['#1B2630', '#25303C', '#2F3A48', '#34557E', '#8A836E', '#85702A'], cw: [0.3, 0.55, 0.8, 0.88, 0.95, 1], a: 0.95, seed: 9 });
+  // -- the finish field where the chute ends: mown lawn (the trail stops here), with the team tents either side of the
+  //    chute, a water table and cones at its mouth
+  const Y0 = CH - 4;
+  fground.push({ t: 'q', k0: -11, k1: 11, y0: Y0, y1: 620, c: '#1F3328', a: 0.98 });
+  fground.push({ t: 'x', y: CH, k0: -kr, k1: kr, c: '#0A130F', a: 0.5, w: 2 });
+  fground.push({ t: 'x', y: CH - 1, k0: -kr, k1: kr, c: ropeCol, a: 0.8, w: 1.2 });
+  [[Y0 - 190, -3.5, 0], [Y0 - 120, 3.5, 2], [Y0 - 60, -3.7, 1], [Y0 - 10, 3.6, 0], [Y0 + 50, -3.6, 2]].forEach(([y, k, t2]) => over.push(FY(y, k, tents[t2], { ref: 22 })));
+  over.push(FY(Y0 - 160, 3.1, tableDm, { ref: 18 }));
+  [[8, -1.9, 0], [8, 1.9, 2], [14, -1.9, 1], [14, 1.9, 0]].forEach(([y, k, c2]) => over.push(FY(y, k, cones[c2], { ref: 16 })));
+  over.sort((p2, q2) => p2.yOff - q2.yOff);  const gantries = [{
+    k0: -(hw + 0.45), k1: hw + 0.45, y: 8, over: 12, pw: 0.1, body: '#6B7280', trim: C.cream,
+    banner: { h: 0.55, fill: '#161D1A', text: 'FINISH', color: C.cream },
+    clock: { k: 0, w: 1.5, h: 0.5, text: '19:48', color: C.goldLight, fill: '#0F1512', onTop: true },
+    gold: true,
+  }];
   const finish = {
     k0: -hw, k1: hw, yBottom: 16, depth: 11, tangent: false, creamFrom: 0.28, creamTo: 0.72,
-    gold: C.gold, cream: C.cream, notches: null, under: [], over: [],
+    gold: C.gold, cream: C.cream, notches: null, checker: { cols: 8, rows: 2, a: '#1A1D1C', b: C.cream },
+    ground: fground, under, over, gantries,
   };
   void zMeet; void zBand0; void zBand1;
-
   return retime({
     course: 'xc', width: 393, height: 574,
     bgSvg, roadSvg: '', endsAtFinish: false,

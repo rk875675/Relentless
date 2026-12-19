@@ -1,5 +1,5 @@
-// A tiny stroke font (digits and the letters M, I, L, E) for the few words painted on the road: the mile sign, lane
-// numbers, the lap counter, the "2 MI" marker. Drawn as stroked paths so no font file or system font is needed.
+// A tiny stroke font (digits, ':' '.' and the letters M, I, L, E, F, N, S, H) for the few words painted on the road: the
+// mile sign, lane numbers, the lap counter, the "2 MI" marker, the FINISH banner and the timing clocks. Drawn as stroked paths so no font file or system font is needed.
 // Each glyph: advance width and an SVG path in a cell 1 tall (y 0 = cap line, y 1 = baseline), stroked with round caps.
 
 export interface Glyph {
@@ -24,5 +24,11 @@ export const GLYPHS: Record<string, Glyph> = {
   I: { w: 0.02, d: 'M0 0L0 1' },
   L: { w: 0.5, d: 'M0 0L0 1L.5 1' },
   E: { w: 0.5, d: 'M.5 0L0 0L0 1L.5 1M0 .5L.42 .5' },
+  F: { w: 0.46, d: 'M.46 0L0 0L0 1M0 .46L.36 .46' },
+  N: { w: 0.54, d: 'M0 1L0 0L.54 1L.54 0' },
+  S: { w: 0.52, d: 'M.5 .1C.42 .03 .34 0 .26 0C.1 0 .02 .1 .02 .24C.02 .4 .14 .46 .27 .5C.42 .55 .52 .6 .52 .76C.52 .92 .4 1 .26 1C.14 1 .06 .96 0 .88' },
+  H: { w: 0.52, d: 'M0 0L0 1M.52 0L.52 1M0 .5L.52 .5' },
+  ':': { w: 0.04, d: 'M0 .3L0 .31M0 .7L0 .71' },
+  '.': { w: 0.04, d: 'M0 .99L0 1' },
   ' ': { w: 0.3, d: '' },
 };

@@ -4,6 +4,10 @@
 import type { Geometry } from './geometry';
 
 export const LABEL_BOX_W = 150;
+/** The meet's label is bigger, so its box is wider. */
+export const MEET_BOX_W = 190;
+/** The meet stop is the star of the road: its pin is drawn this much larger than the others. */
+export const MEET_PIN_SCALE = 1.3;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 export interface StopSpec {
@@ -13,13 +17,19 @@ export interface StopSpec {
   /** estimated label box (unscaled units) */
   w: number;
   h: number;
+  /** the meet stop: larger pin (MEET_PIN_SCALE) */
+  meet?: boolean;
+  /** label box width (default LABEL_BOX_W) */
+  boxW?: number;
 }
 
 export interface LabelFrame {
   side: 'L' | 'R';
-  /** top-left of the unscaled label box (the box is LABEL_BOX_W wide; text aligns to the pin side) */
+  /** top-left of the unscaled label box (the box is oxW wide; text aligns to the pin side) */
   left: number;
   top: number;
+  /** width of the unscaled label box */
+  boxW: number;
   scale: number;
   opacity: number;
   /** hairline from the label toward the pin, in label units (0 = none) */
@@ -93,7 +103,8 @@ export class StopsLayout {
       const y = geo.Y(q);
       const x = geo.cx(y);
       const wq = geo.Wq(q);
-      const s = (40 * wq) / 52;
+      const s0 = (40 * wq) / 52;
+      const s = spec.meet ? s0 * MEET_PIN_SCALE : s0;
       let pe = q >= -qk ? 1 : Math.max(0, 1 - (-qk - q) / (3.4 * qk));
       // without a meet the "+ Add a meet" marker owns the near end of the road: pins hand over to it
       if (!this.hasMeet && q > 2.4 * qk) pe *= clamp((3.0 * qk - q) / (0.6 * qk), 0, 1);
@@ -105,7 +116,7 @@ export class StopsLayout {
       }
 
       // label: beside the road (or the pin), flips sides (with a quick fade) when the road swings under it
-      const ls = s * 0.98 + 0.02;
+      const ls = s0 * 0.98 + 0.02;
       const wpx = spec.w * ls;
       const hpx = spec.h * ls;
       const top = y - model.label.dy * ls;
@@ -176,8 +187,9 @@ export class StopsLayout {
         pe,
         label: {
           side: st.side,
-          left: left ? edge - LABEL_BOX_W : edge,
+          left: left ? edge - (spec.boxW ?? LABEL_BOX_W) : edge,
           top,
+          boxW: spec.boxW ?? LABEL_BOX_W,
           scale: ls,
           opacity: st.alpha * pe * clear,
           tick,
@@ -206,7 +218,7 @@ export function hitStop(frames: StopFrame[], specs: Map<number, StopSpec>, px: n
     if (!hit && lab && spec && lab.opacity > 0.4) {
       const w = spec.w * lab.scale;
       const h = spec.h * lab.scale;
-      const x0 = lab.side === 'L' ? lab.left + LABEL_BOX_W - w : lab.left;
+      const x0 = lab.side === 'L' ? lab.left + lab.boxW - w : lab.left;
       if (px >= x0 - 4 && px <= x0 + w + 4 && py >= lab.top - 4 && py <= lab.top + h + 4) {
         hit = true;
         cx = x0 + w / 2;

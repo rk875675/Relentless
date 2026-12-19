@@ -79,6 +79,56 @@ export interface TravelFinishSprite {
   /** Row offset from the meet stop's row (positive = nearer the viewer). */
   yOff: number;
   ref: number;
+  /** Gold accent: fades in over the last ~3 days before the meet. */
+  g?: boolean;
+}
+
+/**
+ * Ground shapes of the finish area, positioned relative to the meet stop's row (rows; positive = nearer the viewer) and
+ * a lateral coordinate k of the road's own rails. `a` = opacity, `g` = gold accent (fades in on the approach).
+ *  - q: ribbon between two rails (k0..k1) from row y0 to y1; `chord` (marathon) = the top edge follows the road's cut line
+ *  - l: hairline from (k, y0) to (k1 ?? k, y1); lift raises it off the ground by that many px (at scale 1)
+ *  - w: low wall / barrier standing on rail k from row y0 to y1, h px tall (at scale 1), with a lighter top edge
+ *  - x: hairline across the road at row y, from k0 to k1
+ *  - d: a crowd: heads and shoulders (radius , in the course's size unit) on the rails ks, one per step rows from y0 to y1,
+ *       colours picked by the cumulative weights cw, stable per seed; one path per colour
+ */
+export type TravelFinishShape =
+  | { t: 'q'; k0: number; k1: number; y0: number; y1: number; c: string; a?: number; g?: boolean; chord?: boolean }
+  | { t: 'l'; k: number; k1?: number; y0: number; y1: number; c: string; a?: number; w: number; g?: boolean; lift?: number }
+  | { t: 'w'; k: number; y0: number; y1: number; h: number; c: string; top: string; a?: number; g?: boolean }
+  | { t: 'd'; ks: number[]; y0: number; y1: number; step: number; r: number; c: string[]; cw: number[]; a?: number; g?: boolean; seed: number }
+  | { t: 'x'; y: number; k0: number; k1: number; c: string; a?: number; w: number; g?: boolean };
+
+/** Timing gantry / finish arch drawn procedurally between two posts so it always joins up with the road. */
+export interface TravelGantry {
+  k0: number;
+  k1: number;
+  /** Row offset of the posts' feet from the meet stop's row. */
+  y: number;
+  /** Height of the beam above the top of the meet pin (px), on top of the banner's own height. The arch always stands just taller than the pin. */
+  over: number;
+  /** The arch fades in as the meet row (yM) rises from fadeY[1] to fadeY[0] (default [240, 340]): it comes up from behind the docked card. */
+  fadeY?: [number, number];
+  /** Post width at perspective scale 1. */
+  pw: number;
+  /** Posts / beam colour and the thin trim colour along the beam. */
+  body: string;
+  trim: string;
+  /** Hanging banner under the beam: height at scale 1, fill, text and its colour. */
+  banner?: { h: number; fill: string; text?: string; color: string };
+  /** A timing clock on top of the beam (`onTop`) or hung under the banner, at lateral position `k`: width / height at scale 1. */
+  clock?: { k: number; w: number; h: number; text: string; color: string; fill: string; onTop?: boolean };
+  /** Gold trim fading in on the approach. */
+  gold?: boolean;
+}
+
+export interface TravelFinishChecker {
+  /** Number of cells across (k0..k1) and along the band. */
+  cols: number;
+  rows: number;
+  a: string;
+  b: string;
 }
 
 export interface TravelFinish {
@@ -97,8 +147,13 @@ export interface TravelFinish {
   /** Marathon: the road is cut off by a line this far (k) either side of the band. */
   clipK?: number;
   notches?: { ks: number[]; half: number; color: string } | null;
+  /** Checkered cells over the band (instead of the gold / cream stripe). */
+  checker?: TravelFinishChecker | null;
+  /** Ground shapes drawn first (finish area, plaza, ropes, paint), in order. */
+  ground?: TravelFinishShape[];
   under?: TravelFinishSprite[];
   over?: TravelFinishSprite[];
+  gantries?: TravelGantry[];
 }
 
 export interface TravelGlints {
