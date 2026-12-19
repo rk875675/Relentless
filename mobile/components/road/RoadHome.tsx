@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  RefreshControl,
-  ScrollView,
+  Pressable,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -32,7 +31,9 @@ import { roadIndices, TravelRoad, type TravelRoadHandle } from './travel/TravelR
 import { weekFor } from './travel/week';
 
 const TAB_ROW_HEIGHT = 56;
-const SCROLL_TOP_PAD = 12;
+/** The compact notice banner at the top of the road area. */
+const BANNER_H = 40;
+const BANNER_GAP = 8;
 
 function RoadHomeSkeleton() {
   return (
@@ -52,8 +53,6 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   const { session, hasPremiumAccess, isOptimisticGrant } = useAuth();
   const userId = session?.user?.id ?? null;
   const { totalCompletions, streak } = useRoadHeaderStats();
-  const [refreshing, setRefreshing] = useState(false);
-
   useFocusEffect(
     useCallback(() => {
       void refreshRoad();
@@ -137,7 +136,7 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   const selectDate = useCallback(
     (date: string) => {
       const i = road.days.findIndex((d) => d.date === date);
-      if (i >= 0) travelRef.current?.scrollToDay(i);
+      if (i >= 0) travelRef.current?.travelTo(i);
     },
     [road.days],
   );
@@ -162,75 +161,46 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
     ]);
   }, []);
 
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await refreshRoad();
-    setRefreshing(false);
-  }, []);
-
+  // One compact banner, the most important notice first: pending reflection, then finish setup, then season complete.
   const reflection = road.pending_reflection;
+  const banner = reflection
+    ? {
+        text: `How did ${reflection.name ?? 'your meet'} go?`,
+        action: undefined as string | undefined,
+        onPress: () => router.push(`/road-reflection?meetId=${encodeURIComponent(reflection.id)}` as any),
+      }
+    : road.needs_finish_setup
+      ? { text: 'Finish your road', action: undefined, onPress: () => router.push('/road-finish' as any) }
+      : road.season_complete
+        ? { text: 'Season complete', action: 'Add a meet', onPress: () => router.push('/road-meets' as any) }
+        : null;
 
   return (
     <View style={styles.screen}>
       <View style={styles.top}>
         <RoadHeader road={road} />
+        {isTester ? (
+          // Tester-only reset: hold the RELENTLESS wordmark for ~1 s (RoadHeader is untouched; this sits over the wordmark).
+          <Pressable
+            style={styles.wordmarkHold}
+            delayLongPress={1000}
+            onLongPress={confirmReset}
+            accessibilityLabel="RELENTLESS. Press and hold to reset your road (tester)"
+          />
+        ) : null}
         <View style={styles.week}>
           <WeekStrip week={stripWeek} focusDate={focusDay.date} onSelectDate={selectDate} />
         </View>
       </View>
 
-      <ScrollView
-        style={styles.flex}
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: TAB_ROW_HEIGHT + insets.bottom + 24 }]}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.accent} />
-        }
-      >
-        {reflection || road.needs_finish_setup || road.season_complete ? (
-          <View style={styles.notices}>
-          {reflection ? (
-            <TouchableOpacity
-              style={styles.notice}
-              activeOpacity={0.85}
-              onPress={() => router.push(`/road-reflection?meetId=${encodeURIComponent(reflection.id)}` as any)}
-              accessibilityRole="button"
-            >
-              <Text style={styles.noticeText}>{`How did ${reflection.name ?? 'your meet'} go?`}</Text>
-              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-            </TouchableOpacity>
-          ) : null}
-          {road.needs_finish_setup ? (
-            <TouchableOpacity
-              style={styles.notice}
-              activeOpacity={0.85}
-              onPress={() => router.push('/road-finish' as any)}
-              accessibilityRole="button"
-            >
-              <Text style={styles.noticeText}>Finish your road</Text>
-              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-            </TouchableOpacity>
-          ) : null}
-          {road.season_complete ? (
-            <View style={styles.notice}>
-              <Text style={styles.noticeText}>Season complete</Text>
-              <TouchableOpacity
-                onPress={() => router.push('/road-meets' as any)}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                accessibilityRole="button"
-              >
-                <Text style={styles.noticeAction}>Add a meet</Text>
-              </TouchableOpacity>
-            </View>
-          ) : null}
-          </View>
-        ) : null}
-
+      {/* the whole rest of the screen is the road: fixed, no scrolling, no bounce */}
+      <View style={[styles.roadArea, { paddingBottom: TAB_ROW_HEIGHT + insets.bottom + 8 }]}>
         <TravelRoad
           ref={travelRef}
           road={road}
           onAddMeet={() => router.push('/road-meets' as any)}
           onFocusDay={setFocus}
+          topInset={banner ? BANNER_H + BANNER_GAP : 0}
         >
           {!focusIsToday ? (
             <FocusDayCard day={focusDay} when={focusIdx > todayIdx ? 'future' : 'past'} meet={road.next_meet} />
@@ -240,16 +210,22 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
             <TodayCard day={road.today} onStart={() => openLesson(false)} />
           )}
         </TravelRoad>
-
-        <View style={styles.listSection}>
-          {isTester ? (
-            <TouchableOpacity style={styles.resetBtn} onPress={confirmReset} accessibilityRole="button">
-              <Text style={styles.resetText}>Reset my road (tester)</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
-      </ScrollView>
-
+        {banner ? (
+          <TouchableOpacity
+            style={styles.banner}
+            activeOpacity={0.85}
+            onPress={banner.onPress}
+            accessibilityRole="button"
+          >
+            <Text style={styles.bannerText} numberOfLines={1}>{banner.text}</Text>
+            {banner.action ? (
+              <Text style={styles.bannerAction}>{banner.action}</Text>
+            ) : (
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+            )}
+          </TouchableOpacity>
+        ) : null}
+      </View>
 
       <RoadPushPrompt userId={userId} totalCompletions={totalCompletions} />
     </View>
@@ -268,9 +244,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
-  flex: {
-    flex: 1,
-  },
   top: {
     paddingHorizontal: 20,
     paddingTop: 64,
@@ -281,50 +254,44 @@ const styles = StyleSheet.create({
   skeletonGap: {
     marginTop: 16,
   },
-  notice: {
+  roadArea: {
+    flex: 1,
+    marginTop: 8,
+  },
+  wordmarkHold: {
+    position: 'absolute',
+    left: 20,
+    top: 64,
+    width: 150,
+    height: 40,
+  },
+  banner: {
+    position: 'absolute',
+    top: 0,
+    left: 20,
+    right: 20,
+    height: BANNER_H,
+    zIndex: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    marginTop: 10,
     paddingHorizontal: 14,
-    paddingVertical: 11,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: 14,
   },
-  noticeText: {
+  bannerText: {
     flex: 1,
     fontSize: 14,
     fontWeight: '600',
     color: colors.textPrimary,
   },
-  noticeAction: {
+  bannerAction: {
     fontSize: 14,
     fontWeight: '700',
     color: colors.accentLight,
   },
-  scrollContent: {
-    paddingTop: SCROLL_TOP_PAD,
-  },
-  notices: {
-    paddingHorizontal: 20,
-    marginBottom: 12,
-  },
-  listSection: {
-    paddingHorizontal: 20,
-    paddingTop: 26,
-  },
-  resetBtn: {
-    alignSelf: 'center',
-    marginTop: 28,
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-  },
-  resetText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.textMuted,
-  },
 });
+

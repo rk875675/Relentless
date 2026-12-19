@@ -53,7 +53,7 @@ export function WeekStrip({ week, focusDate, onSelectDate }: Props) {
         return (
           <Pressable
             key={day.date}
-            style={styles.cell}
+            style={({ pressed }) => [styles.cell, pressed && styles.cellPressed]}
             onPress={() => onSelectDate(day.date)}
             accessibilityRole="button"
             accessibilityLabel={`${day.weekday} ${dayOfMonth(day.date) ?? ''}`}
@@ -74,6 +74,9 @@ const styles = StyleSheet.create({
   },
   cell: {
     flex: 1,
+  },
+  cellPressed: {
+    opacity: 0.7,
   },
   day: {
     flex: 1,
