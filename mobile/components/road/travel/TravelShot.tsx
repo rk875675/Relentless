@@ -191,7 +191,7 @@ function ShotRoad({
       style={{
         width,
         height,
-        transformOrigin: `${width / 2}px ${(162 / 574) * height}px`,
+        transformOrigin: [width / 2, (162 / 574) * height, 0],
         transform: [{ translateY: drift }, { scale: push }],
       }}
     >

@@ -388,7 +388,7 @@ function StopView({ fr, vis, k, still }: { fr: StopFrame; vis: DayVisual; k: num
             opacity: lab.opacity * (vis.dim ? 0.68 : vis.faint ? 0.84 : 1),
             alignItems: right ? 'flex-end' : 'flex-start',
           },
-          lf.r < 0.9995 && { transformOrigin: right ? '100% 0px' : '0px 0px', transform: [{ scale: lf.r }] },
+          lf.r < 0.9995 && { transformOrigin: right ? ['100%', 0, 0] : [0, 0, 0], transform: [{ scale: lf.r }] },
         ]}
       >
         {lab.tick > 0 ? (
@@ -422,7 +422,7 @@ function StopView({ fr, vis, k, still }: { fr: StopFrame; vis: DayVisual; k: num
             width: PIN_BOX_W * pk,
             height: PIN_BOX_H * pk,
             opacity: fr.pe,
-            transformOrigin: `${tipX}px ${tipY}px`,
+            transformOrigin: [tipX, tipY, 0],
             transform:
               pin.r < 0.9995
                 ? [{ translateX: snap(fr.x * k - tipX) }, { translateY: snap(fr.y * k - tipY) }, { scale: pin.r }]
