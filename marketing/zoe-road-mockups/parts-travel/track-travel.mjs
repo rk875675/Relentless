@@ -78,9 +78,10 @@ export function build() {
 
   /* ---------------- geometry ---------------- */
   const rowS = Array.from({ length: ROWS.n }, (_, i) => sAtY(rowY(i)));
-  const eRail = N * lw + 2.2 + 0.14 + 7 * 1.05, hRail = 0.85 + 8 * 0.56 + 0.05;    // top rail of the stands (lamps)
-  const kLap = -1.7 / lw, kCurb = -0.06 / lw, kLamp = 100;
-  const KS = [kLap, kCurb, 0, 1, 2, 3, 4, 5, 6, kLamp].map(k => rr(k * 1000) / 1000);
+  // (the rail at k = 100 is the top rail of the stands: it lets the crowd on the seats, k 30..80, sit between the track and the rail)
+  const eRail = N * lw + 2.2 + 0.14 + 7 * 1.05, hRail = 0.85 + 8 * 0.56 + 0.05;
+  const kLap = -3.4, kCurb = -0.06 / lw, kStands = 100;
+  const KS = [kLap, kCurb, 0, 1, 2, 3, 4, 5, 6, kStands].map(k => rr(k * 1000) / 1000);
   const eOf = k => (k === 100 ? eRail : k * lw);
   const hOf = k => (k === 100 ? hRail : 0);
   const rails = KS.map(k => makeRail(k, y => { const s = rowS[Math.round((y - ROWS.y0) / ROWS.step)]; return at(s, eOf(k), hOf(k)); }));
@@ -93,7 +94,7 @@ export function build() {
 
   /* ---------------- sprites + props ---------------- */
   const sprites = [];
-  const addSprite = (inner, bbox, pad) => { sprites.push(sprite(inner, bbox, pad)); return sprites.length - 1; };
+  const addSprite = (inner, bbox, pad, core) => { sprites.push(sprite(inner, bbox, pad, core)); return sprites.length - 1; };
   const props = [];
 
   // painted lane numbers, one row of six, foreshortened like the original (period 7 days)
@@ -114,14 +115,7 @@ export function build() {
     const [x0, y0] = at(sP, -0.06, 0), [x1, y1] = at(sP, -0.06, 0.22);
     const hh = y0 - y1, dx = x1 - x0;
     const spr = addSprite(`<path d="M0 0L${r1(dx)} ${r1(-hh)}" stroke="#A8B0C0" stroke-opacity="0.55" stroke-width="1.1" stroke-linecap="round" fill="none"/>`, [Math.min(0, dx), -hh, Math.max(0, dx), 0], 1);
-    props.push({ sprite: spr, row: rr(rowP), k: rr(kCurb * 1000) / 1000, ref: scaleAtRow(rowP), period: 1, endsAtMeet: false });
-  }
-  // warm lamps along the top rail of the stands (one dot each), only where the original drew them (top right)
-  {
-    const sP = camS + 30, rowP = rowOfS(sP), [, , d] = at(sP, eRail, hRail);
-    const r = Math.max(0.9, F * 0.032 / d);
-    const spr = addSprite(`<circle cx="0" cy="0" r="${r1(r)}" fill="${C.goldLight}" fill-opacity="0.8"/>`, [-r, -r, r, r], 0.5);
-    props.push({ sprite: spr, row: rr(rowP), k: kLamp, ref: scaleAtRow(rowP), period: 0.45, box: [330, 8, 380, 140] });
+    props.push({ sprite: spr, row: rr(rowP), k: rr(kCurb * 1000) / 1000, ref: scaleAtRow(rowP), period: 1, endsAtMeet: true });
   }
   // lap counter on the infield with its bell (period 16 days)
   {
@@ -205,15 +199,19 @@ export function build() {
     notches: null,
     ground, under, over, gantries,
   };
+  // the solid static details of the scene (screen boxes): the roof banners hanging over the far stands. (The stands and the
+  // infield are flat fills; nothing moves over the banners: props only show from row 38 down.)
+  const statics = [[290, -4, 368, 36]];
   return retime({
     course: 'track', width: 393, height: 574,
     bgSvg, roadSvg: '', endsAtFinish: false,
-    rows: ROWS, scale, centerK, rails,
+    rows: ROWS, scale, centerK, lateralUnit: lw, rails,
     map: MAP,
     label: { mode: 'pin', dy: 28, gap: 14, sides: 'right' },
     marks,
     progress: { k0: 2, k1: 3, color: C.accent, alpha: 0.24 },
     sprites, props, glints: null, finish,
-    meta: { twin: 5.4, endMarkPad: 0.35, endPropPad: 0.25 },
+    statics,
+    meta: { endMarkPad: 0.35 },
   });
 }

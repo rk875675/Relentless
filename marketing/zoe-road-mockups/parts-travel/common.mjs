@@ -19,14 +19,45 @@ export const MAP = {
   w: [0.1, 0.14, 0.2, 0.3, 0.45, 0.65, 1, 1.035, 1.09, 1.15, 1.2, 1.25, 1.3],
 };
 
+/** Rows per day on the near side of the map (it is linear there): how the finish's authored row offsets become days. */
+export const ROWS_PER_DAY = (MAP.y[MAP.y.length - 1] - MAP.y[MAP.y.length - 2]) / (MAP.qs[MAP.qs.length - 1] - MAP.qs[MAP.qs.length - 2]);
+
 const t4 = v => Math.round(v * 1e4) / 1e4;
+const d3 = v => Math.round(v * 1e3) / 1e3;
+/**
+ * The finish area is authored as row offsets from the meet stop's row (as seen with the meet stop on the near, linear part of
+ * the road). The app places it on the ground like everything else, so every offset becomes a distance from the meet day, in
+ * days (rows / ROWS_PER_DAY) and the area is projected through the day -> row map each frame. Returns the farthest approach
+ * distance (days, <= 0) too.
+ */
+export function finishToDays(fin) {
+  let dmin = 0;
+  const D = r => { const d = d3(r / ROWS_PER_DAY); dmin = Math.min(dmin, d); return d; };
+  const out = { ...fin };
+  out.yBottom = d3(fin.yBottom / ROWS_PER_DAY);
+  out.depth = d3(fin.depth / ROWS_PER_DAY);
+  out.ground = (fin.ground ?? []).map(s => {
+    if (s.t === 'x') return { ...s, y: D(s.y) };
+    if (s.t === 'd') return { ...s, y0: D(s.y0), y1: D(s.y1), step: d3(s.step / ROWS_PER_DAY) };
+    return { ...s, y0: D(s.y0), y1: D(s.y1) };
+  });
+  out.under = (fin.under ?? []).map(s => ({ ...s, yOff: D(s.yOff) }));
+  out.over = (fin.over ?? []).map(s => ({ ...s, yOff: D(s.yOff) }));
+  out.gantries = (fin.gantries ?? []).map(g => ({ ...g, y: D(g.y) }));
+  return { fin: out, dmin };
+}
+
 /** Convert a model's prototype-time numbers (days) to the stretched time axis. Call on the model object a build() returns. */
 export function retime(m) {
   const k = 1 / STRETCH;
   for (const mk of m.marks) { mk.period = t4(mk.period * k); mk.len = t4(mk.len * k); if (mk.shift != null) mk.shift = t4(mk.shift * k); }
   for (const p of m.props) { p.period = t4(p.period * k); if (p.shift != null) p.shift = t4(p.shift * k); }
   if (m.glints) { m.glints.period = t4(m.glints.period * k); m.glints.shiftStep = t4(m.glints.shiftStep * k); }
-  m.meta = { twin: t4(m.meta.twin * k), endMarkPad: t4(m.meta.endMarkPad * k), endPropPad: t4(m.meta.endPropPad * k) };
+  const { fin, dmin } = finishToDays(m.finish);
+  m.finish = fin;
+  // roadside furniture fades out just before the finish dressing starts (the dressing owns that stretch of road)
+  m.meta = { endMarkPad: t4(m.meta.endMarkPad * k), propEnd: [d3(dmin - 0.5), d3(dmin - 0.1)] };
+  m.statics = m.statics ?? [];
   return m;
 }
 

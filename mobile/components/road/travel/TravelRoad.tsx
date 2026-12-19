@@ -48,7 +48,20 @@ import { AddMeetLabel, ANCHORS, CARD_SIDE_INSET, CARD_TOP, GOLD, Pin, RoadScene,
 import { createGeometry, type Geometry } from './geometry';
 import { createAssets, createWorld, type Assets, type World } from './world';
 import { buildVisuals, raceTagFor, type DayVisual } from './dayVisuals';
-import { hitStop, StopsLayout, type StopFrame } from './stops';
+import {
+  hitStop,
+  labelLayoutScale,
+  pinLayoutScale,
+  placeLabel,
+  placePin,
+  PIN_BOX_H,
+  PIN_BOX_W,
+  snapPx,
+  StopsLayout,
+  TICK_MAX,
+  type Placement,
+  type StopFrame,
+} from './stops';
 import { getSkia, type SkiaModule } from './skiaModule';
 import type { TravelModel } from './types';
 import marathonModel from './models/marathon';
@@ -78,10 +91,6 @@ const TAP_SLOP = 8;
 const TAP_MS = 500;
 const SCENE_W = 393;
 const SCENE_H = 574;
-const PIN_BOX_W = 52;
-const PIN_BOX_H = 69;
-const PIN_TIP_X = 26;
-const PIN_TIP_Y = 65;
 /** Meet chip: height (pt), gap above the docked card's top edge (pt), and half its widest plausible width (edge clamp). */
 const CHIP_H = 28;
 const CHIP_GAP = 11;
@@ -278,22 +287,14 @@ const StaticLayer = memo(function StaticLayer({
   );
 });
 
-// Crisp pins and labels. iOS rasterizes an RN view (text, SVG) once at its laid-out size and device scale; a `transform:
-// scale` just stretches or shrinks that bitmap. So nothing here is ever laid out small and scaled UP, and when the road
-// is at rest nothing is scaled at all: every size below is multiplied into real points (scene units x k x the item's
-// own perspective scale) and positions are snapped to whole device pixels. While the road moves, an item is laid out
-// at its scale rounded UP to a small step and shrunk by the (>= 0.97) remainder, so the font size is not re-laid out
-// on every frame; the moment the road is still (settled, or the finger paused) it is re-laid at the exact size.
-const FIT_STEP = 0.03;
+// Crisp, smooth pins and labels. iOS rasterizes an RN view (text, SVG) once at its laid-out size and device scale; a
+// `transform: scale` then just stretches or shrinks that bitmap. So each pin and label is laid out ONCE, at the largest
+// scale it ever reaches (a constant: it never re-lays out or re-wraps while the road moves), and shown with a continuous
+// transform scale <= 1: it only ever shrinks, which stays crisp. Per frame the only inputs are the position, the scale and
+// the opacity; positions are rounded to the device pixel (1 / PixelRatio) and nothing else. See placePin / placeLabel.
 const PR = PixelRatio.get();
-const snap = (v: number) => Math.round(v * PR) / PR;
-
-/** Layout scale `L` (>= target) and the shrink `r` (<= 1) that brings an item laid out at `L` down to `target`. */
-function fit(target: number, still: boolean): { L: number; r: number } {
-  if (still) return { L: target, r: 1 };
-  const L = Math.ceil(target / FIT_STEP - 1e-6) * FIT_STEP;
-  return { L, r: target / L };
-}
+const snap = (v: number) => snapPx(v, PR);
+const PIN_TIP_Y_UNITS = 65;
 
 const PinGlyph = memo(function PinGlyph({
   kind,
@@ -369,7 +370,7 @@ const LabelBody = memo(function LabelBody({ vis, right, M }: { vis: DayVisual; r
  * (Animated, native driver: opacity + scale only), so it costs no JS per frame; position and size follow the pin.
  */
 const GLOW_GOLD = '236, 203, 91';
-const MeetGlow = memo(function MeetGlow({ x, y, w, k, opacity }: { x: number; y: number; w: number; k: number; opacity: number }) {
+const MeetGlow = memo(function MeetGlow({ x, y, s, sMax, k, opacity }: { x: number; y: number; s: number; sMax: number; k: number; opacity: number }) {
   const pulse = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const loop = Animated.loop(
@@ -384,8 +385,10 @@ const MeetGlow = memo(function MeetGlow({ x, y, w, k, opacity }: { x: number; y:
   const ringScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.14] });
   const ringOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.9, 0.35] });
   const haloOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.75, 1] });
-  const ew = w * k;
+  // laid out once at the pin's largest size, then scaled (about its centre) and moved: no per-frame layout
+  const ew = 52 * sMax * 1.5 * k;
   const eh = ew / 2;
+  const r = Math.min(1, s / sMax);
   const disc = (scale: number, alpha: number) => ({
     position: 'absolute' as const,
     left: ew * ((1 - scale) / 2),
@@ -398,7 +401,16 @@ const MeetGlow = memo(function MeetGlow({ x, y, w, k, opacity }: { x: number; y:
   return (
     <View
       pointerEvents="none"
-      style={{ position: 'absolute', left: snap(x * k - ew / 2), top: snap(y * k - eh / 2), width: ew, height: eh, opacity }}
+      style={{
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: ew,
+        height: eh,
+        opacity,
+        transformOrigin: [ew / 2, eh / 2, 0],
+        transform: [{ translateX: snap(x * k - ew / 2) }, { translateY: snap(y * k - eh / 2) }, { scale: r }],
+      }}
     >
       <Animated.View style={[StyleSheet.absoluteFill, { opacity: haloOpacity }]}>
         <View style={disc(2.1, 0.05)} />
@@ -421,21 +433,26 @@ const MeetGlow = memo(function MeetGlow({ x, y, w, k, opacity }: { x: number; y:
   );
 });
 
-function StopView({ fr, vis, k, still }: { fr: StopFrame; vis: DayVisual; k: number; still: boolean }) {
+// per-render scratch (read straight into styles; StopView runs once per stop, one after the other)
+const pinPl: Placement = { tx: 0, ty: 0, scale: 1, ox: 0, oy: 0 };
+const labelPl: Placement = { tx: 0, ty: 0, scale: 1, ox: 0, oy: 0 };
+
+type Layouts = { pin: number; pinMeet: number; label: number };
+
+function StopView({ fr, vis, k, L }: { fr: StopFrame; vis: DayVisual; k: number; L: Layouts }) {
   const lab = fr.label;
   const right = lab?.side === 'L'; // label on the left of the pin: text aligns to the right edge
 
-  const pin = fit(fr.s, still);
-  const pk = k * pin.L; // points per pin-box unit
-  const tipX = PIN_TIP_X * pk;
-  const tipY = PIN_TIP_Y * pk;
+  const Lp = vis.meet ? L.pinMeet : L.pin;
+  const pk = k * Lp; // points per pin-box unit: constant
+  const pin = placePin(fr.x, fr.y, fr.s, Lp, k, PR, pinPl);
 
   let label: ReactNode = null;
   if (lab && lab.opacity > 0.01) {
-    const lf = fit(lab.scale, still);
-    const M = k * lf.L; // points per label unit
+    const M = k * L.label; // points per label unit: constant
     const bw = lab.boxW * M;
-    const edgeR = (lab.left + lab.boxW) * k; // right-side labels keep their right edge fixed
+    const lp = placeLabel(lab, L.label, k, PR, labelPl);
+    const o = lab.opacity * (vis.dim ? 0.68 : vis.faint ? 0.84 : 1);
     label = (
       <View
         pointerEvents="none"
@@ -444,29 +461,37 @@ function StopView({ fr, vis, k, still }: { fr: StopFrame; vis: DayVisual; k: num
           {
             width: bw,
             gap: 3 * M,
-            left: snap(right ? edgeR - bw : lab.left * k),
-            top: snap(lab.top * k),
-            opacity: lab.opacity * (vis.dim ? 0.68 : vis.faint ? 0.84 : 1),
+            opacity: o,
             alignItems: right ? 'flex-end' : 'flex-start',
+            transformOrigin: right ? ['100%', 0, 0] : [0, 0, 0],
+            transform: [{ translateX: lp.tx }, { translateY: lp.ty }, { scale: lp.scale }],
           },
-          lf.r < 0.9995 && { transformOrigin: right ? ['100%', 0, 0] : [0, 0, 0], transform: [{ scale: lf.r }] },
         ]}
       >
-        {lab.tick > 0 ? (
-          <>
-            <View
-              style={[
-                styles.tick,
-                { top: 14 * M, height: M, width: lab.tick * M, left: right ? bw + 8 * M : -8 * M - lab.tick * M },
-              ]}
-            />
-            <View
-              style={[
-                styles.tickDot,
-                { top: 12.5 * M, width: 4 * M, height: 4 * M, borderRadius: 2 * M, left: right ? bw + 6 * M : -10 * M },
-              ]}
-            />
-          </>
+        {lab.tickAlpha > 0.01 ? (
+          // the hairline toward the pin: a fixed-length view scaled along x about the end that touches the label
+          <View
+            style={[
+              styles.tick,
+              {
+                top: 14 * M,
+                height: M,
+                width: TICK_MAX * M,
+                left: right ? bw + 8 * M : -8 * M - TICK_MAX * M,
+                opacity: lab.tickAlpha,
+                transformOrigin: right ? [0, 0, 0] : ['100%', 0, 0],
+                transform: [{ scaleX: Math.max(0.001, lab.tick / TICK_MAX) }],
+              },
+            ]}
+          />
+        ) : null}
+        {lab.tickAlpha > 0.01 ? (
+          <View
+            style={[
+              styles.tickDot,
+              { top: 12.5 * M, width: 4 * M, height: 4 * M, borderRadius: 2 * M, left: right ? bw + 6 * M : -10 * M, opacity: lab.tickAlpha },
+            ]}
+          />
         ) : null}
         <LabelBody vis={vis} right={right} M={M} />
       </View>
@@ -483,18 +508,15 @@ function StopView({ fr, vis, k, still }: { fr: StopFrame; vis: DayVisual; k: num
             width: PIN_BOX_W * pk,
             height: PIN_BOX_H * pk,
             opacity: fr.pe,
-            transformOrigin: [tipX, tipY, 0],
-            transform:
-              pin.r < 0.9995
-                ? [{ translateX: snap(fr.x * k - tipX) }, { translateY: snap(fr.y * k - tipY) }, { scale: pin.r }]
-                : [{ translateX: snap(fr.x * k - tipX) }, { translateY: snap(fr.y * k - tipY) }],
+            transformOrigin: [pin.ox, pin.oy, 0],
+            transform: [{ translateX: pin.tx }, { translateY: pin.ty }, { scale: pin.scale }],
           },
         ]}
       >
         <View
           style={[
             styles.groundShadow,
-            { left: 10.4 * pk, top: (PIN_TIP_Y - 7.8) * pk, width: 31.2 * pk, height: 15.6 * pk, borderRadius: 16 * pk },
+            { left: 10.4 * pk, top: (PIN_TIP_Y_UNITS - 7.8) * pk, width: 31.2 * pk, height: 15.6 * pk, borderRadius: 16 * pk },
           ]}
         />
         <PinGlyph kind={vis.kind} opacity={vis.pinOpacity} backing={vis.backing} w={PIN_BOX_W * pk} h={PIN_BOX_H * pk} />
@@ -679,6 +701,9 @@ function SkiaTravelRoad({
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const framesRef = useRef<StopFrame[]>([]);
+  const lastUpdateRef = useRef(0);
+  // pins and labels are laid out once at the largest scale they reach (see the note above PinGlyph)
+  const L: Layouts = useMemo(() => ({ pin: pinLayoutScale(geo, false), pinMeet: pinLayoutScale(geo, true), label: labelLayoutScale(geo) }), [geo]);
 
   // `active`: a single-finger drag is driving the road. A second finger (pinch/zoom) ends it; `multi` then ignores the
   // rest of that touch sequence (the pan centroid of two fingers is not a drag).
@@ -818,16 +843,15 @@ function SkiaTravelRoad({
   const showMeetChip = !controlled && !!meet && meetIdx != null && meetChipOpacity > 0;
   // labels stay out of the covered strip, and out of the chip standing just above it while the chip shows
   const labelCeiling = controlled ? Infinity : coverTop - 4 - (showMeetChip ? ((CHIP_H + CHIP_GAP) / k) * meetChipOpacity : 0);
-  const frames = layout.update(f, labelCeiling);
+  const nowMs = performance.now();
+  const dtMs = lastUpdateRef.current ? nowMs - lastUpdateRef.current : 16.7;
+  lastUpdateRef.current = nowMs;
+  const frames = layout.update(f, labelCeiling, dtMs);
   framesRef.current = frames;
   let meetFrame: StopFrame | undefined;
   if (meetIdx != null) {
     for (let n = 0; n < frames.length; n++) if (frames[n].i === meetIdx) meetFrame = frames[n];
   }
-  // exact (never-scaled) pins and labels whenever the road is not moving; see fit()
-  const prevFRef = useRef(f);
-  const still = Math.abs(f - Math.round(f)) < 0.004 || f === prevFRef.current;
-  prevFRef.current = f;
   const picture = world.draw(f, timeline);
   // labels ease toward their targets; keep frames coming until they have settled (the road may already have stopped)
   useEffect(() => {
@@ -863,7 +887,7 @@ function SkiaTravelRoad({
           </Canvas>
         </View>
 
-        {/* pins and labels, positioned per frame in points (scene units x k). Never a scaled-up container: see fit() */}
+        {/* pins and labels: laid out once, moved and scaled (<= 1) per frame; see the note above PinGlyph */}
         <View pointerEvents="none" style={[styles.overlay, { width: SCENE_W * k, height: SCENE_H * k }]}>
           <View
             style={[
@@ -881,11 +905,11 @@ function SkiaTravelRoad({
             ]}
           />
           {meetFrame && meetFrame.pe > 0.02 ? (
-            <MeetGlow x={meetFrame.x} y={meetFrame.y} w={52 * meetFrame.s * 1.5} k={k} opacity={meetFrame.pe} />
+            <MeetGlow x={meetFrame.x} y={meetFrame.y} s={meetFrame.s} sMax={L.pinMeet} k={k} opacity={meetFrame.pe} />
           ) : null}
           {frames.map((fr) => {
             const vis = visuals[fr.i];
-            return vis ? <StopView key={fr.i} fr={fr} vis={vis} k={k} still={still} /> : null;
+            return vis ? <StopView key={fr.i} fr={fr} vis={vis} k={k} L={L} /> : null;
           })}
         </View>
 
@@ -965,11 +989,11 @@ const styles = StyleSheet.create({
     top: 0,
   },
   ring: { position: 'absolute' },
-  // sizes, offsets and transform origins of pins and labels are set per frame in points (see StopView)
+  // pins and labels are laid out once (see StopView); only their transform and opacity change per frame
   pinBox: { position: 'absolute', left: 0, top: 0 },
   pinSvg: { position: 'absolute', left: 0, top: 0 },
   groundShadow: { position: 'absolute', backgroundColor: '#111114', opacity: 0.88 },
-  labelBox: { position: 'absolute' },
+  labelBox: { position: 'absolute', left: 0, top: 0 },
   tick: { position: 'absolute', backgroundColor: '#45454E' },
   tickDot: { position: 'absolute', backgroundColor: '#9B82D4' },
   eyebrowRow: { flexDirection: 'row', alignItems: 'center' },

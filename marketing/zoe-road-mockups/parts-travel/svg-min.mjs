@@ -75,11 +75,13 @@ export function lint(name, s) {
 }
 
 /** A sprite = art drawn around a local origin (its anchor point on the ground). bbox = [x0, y0, x1, y1] in local units. */
-export function sprite(inner, bbox, pad = 1.5) {
+export function sprite(inner, bbox, pad = 1.5, core) {
   const x0 = Math.floor((bbox[0] - pad) * 10) / 10, y0 = Math.floor((bbox[1] - pad) * 10) / 10;
   const w = Math.ceil((bbox[2] + pad - x0) * 10) / 10, h = Math.ceil((bbox[3] + pad - y0) * 10) / 10;
   const body = minify(inner);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${r1s(x0)} ${r1s(y0)} ${r1s(w)} ${r1s(h)}" width="${r1s(w)}" height="${r1s(h)}">${body}</svg>`;
   lint('sprite', svg);
-  return { svg, x: x0, y: y0, w, h };
+  const out = { svg, x: x0, y: y0, w, h };
+  if (core) out.core = core.map(v => Math.round(v * 10) / 10);   // solid art only (no glow / shadow): the overlap checks use it
+  return out;
 }

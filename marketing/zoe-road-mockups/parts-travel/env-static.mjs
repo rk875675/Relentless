@@ -5,8 +5,6 @@
 // promenade with its bollards on the right, and raised sidewalks hugging the road.
 // background(): drawn BEFORE the road. foreground(): after road + props, before pin shadows.
 // ctx: { B: { offset(y,k), scale(y), band(k0,k1,yFrom,yTo), xAt(y), Y_START, Y_END }, done, u: util }
-import * as Park from './marathon-park.mjs';
-
 export function background(ctx) {
   const { B, done, u } = ctx;
   const { offset, scale, band } = B;
@@ -78,7 +76,6 @@ export function background(ctx) {
     const r = 3.5 + rnd() * 3.5;
     woods += `M${r1(x - r)} ${HZ + 1}a${r1(r)} ${r1(r * 0.9)} 0 0 1 ${r1(2 * r)} 0Z`;
   }
-  o.push(Park.skylineBack(ctx, HZ));
   o.push(`<path d="${towersFar}" fill="#222B3D"/>`);
   o.push(`<path d="${towers}" fill="#232B3B"/>`);
   o.push(`<path d="${windows}" fill="${C.cream}" fill-opacity="0.55"/>`);
@@ -97,7 +94,6 @@ export function background(ctx) {
   const shore = [];
   for (let y = 28; y <= 560; y += 8) shore.push(offset(y, 1.46));
   o.push(`<path d="M${shore.map(([x, y]) => r1(x) + ' ' + r1(y)).join('L')}" fill="none" stroke="#3A5168" stroke-width="1"/>`);
-  o.push(Park.riverEdge(ctx, offset));
 
   // ---- Stone arch bridge across the river ----
   {
@@ -119,7 +115,6 @@ export function background(ctx) {
     o.push(`<rect x="${r1(x0)}" y="${deck - 1.6}" width="${r1(400 - x0)}" height="2.2" fill="#3A4558"/>`);
     o.push(`<rect x="${r1(x0)}" y="${deck - 1.6}" width="${r1(400 - x0)}" height="0.7" fill="#5A6880"/>`);
     o.push(lamps);
-    o.push(Park.bridgeDetail(ctx, x0, deck, water, span));
   }
 
   // TRAVEL: bollards, park trees + lamp, water glints and the sidewalks are drawn by the prototype (they move / get clipped at the finish).

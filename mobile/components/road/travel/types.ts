@@ -18,6 +18,8 @@ export interface TravelSprite {
   y: number;
   w: number;
   h: number;
+  /** Bounds [x0, y0, x1, y1] of the solid art in local units (glow / shadow excluded). Used by the overlap checks only. */
+  core?: [number, number, number, number];
 }
 
 export interface TravelText {
@@ -48,12 +50,10 @@ export interface TravelProp {
   /** Repeats every `period` days. */
   period: number;
   shift?: number;
-  /** Paint / roadside furniture of the road itself: not drawn beyond the meet day. */
+  /** Roadside furniture / paint of the road itself: fades out on the approach to the meet (see `meta.propEnd`), where the finish dressing takes over. */
   endsAtMeet?: boolean;
   /** Mile sign: shows `numbered - (copies still to come before the meet)`; only with a meet. */
   numbered?: number;
-  /** Only draw while the projected point is inside [x0, y0, x1, y1]. */
-  box?: [number, number, number, number];
 }
 
 export interface TravelMark {
@@ -76,7 +76,7 @@ export interface TravelMark {
 export interface TravelFinishSprite {
   sprite: number;
   k: number;
-  /** Row offset from the meet stop's row (positive = nearer the viewer). */
+  /** Distance along the road from the meet day, in days (positive = beyond the line, nearer the viewer). */
   yOff: number;
   ref: number;
   /** Gold accent: fades in over the last ~3 days before the meet. */
@@ -84,13 +84,15 @@ export interface TravelFinishSprite {
 }
 
 /**
- * Ground shapes of the finish area, positioned relative to the meet stop's row (rows; positive = nearer the viewer) and
- * a lateral coordinate k of the road's own rails. `a` = opacity, `g` = gold accent (fades in on the approach).
- *  - q: ribbon between two rails (k0..k1) from row y0 to y1; `chord` (marathon) = the top edge follows the road's cut line
+ * Ground shapes of the finish area. Every position along the road (y, y0, y1, step) is a distance from the meet day in
+ * DAYS (positive = beyond the line, nearer the viewer), so the finish stands on the ground like everything else and is
+ * projected through the road's day -> row map each frame; the lateral position is a coordinate k of the road's own rails.
+ * `a` = opacity, `g` = gold accent (fades in on the approach).
+ *  - q: ribbon between two rails (k0..k1) from day y0 to y1; `chord` (marathon) = the top edge follows the road's cut line
  *  - l: hairline from (k, y0) to (k1 ?? k, y1); lift raises it off the ground by that many px (at scale 1)
- *  - w: low wall / barrier standing on rail k from row y0 to y1, h px tall (at scale 1), with a lighter top edge
- *  - x: hairline across the road at row y, from k0 to k1
- *  - d: a crowd: heads and shoulders (radius , in the course's size unit) on the rails ks, one per step rows from y0 to y1,
+ *  - w: low wall / barrier standing on rail k from day y0 to y1, h px tall (at scale 1), with a lighter top edge
+ *  - x: hairline across the road at day y, from k0 to k1
+ *  - d: a crowd: heads and shoulders (radius r, in the course's size unit) on the rails ks, one per step days from y0 to y1,
  *       colours picked by the cumulative weights cw, stable per seed; one path per colour
  */
 export type TravelFinishShape =
@@ -104,7 +106,7 @@ export type TravelFinishShape =
 export interface TravelGantry {
   k0: number;
   k1: number;
-  /** Row offset of the posts' feet from the meet stop's row. */
+  /** Distance of the posts' feet from the meet day, in days. */
   y: number;
   /** Height of the beam above the top of the meet pin (px), on top of the banner's own height. The arch always stands just taller than the pin. */
   over: number;
@@ -134,11 +136,11 @@ export interface TravelFinishChecker {
 export interface TravelFinish {
   k0: number;
   k1: number;
-  /** Near edge of the band, this many rows below the meet stop's row. */
+  /** Near edge of the band, this many days beyond the meet day. */
   yBottom: number;
-  /** Band thickness in rows. */
+  /** Band thickness in days. */
   depth: number;
-  /** Marathon: edges follow the road tangent; others: edges are constant-row lines across the rails. */
+  /** Marathon: edges follow the road tangent; others: edges are constant-day lines across the rails. */
   tangent: boolean;
   creamFrom: number;
   creamTo: number;
@@ -182,6 +184,8 @@ export interface TravelModel {
   /** Lateral coordinate of the centre line (where the pins stand). */
   centerK: number;
   rails: { k: number; x: number[]; y: number[] }[];
+  /** Screen px per unit of k at perspective scale 1 (so k * lateralUnit * scale[row] px sideways at a row). */
+  lateralUnit: number;
   map: { qs: number[]; y: number[]; w: number[] };
   label: {
     mode: 'road' | 'pin';
@@ -200,5 +204,12 @@ export interface TravelModel {
   props: TravelProp[];
   glints: TravelGlints | null;
   finish: TravelFinish;
-  meta: { twin: number; endMarkPad: number; endPropPad: number };
+  /** Solid static details (screen boxes [x0, y0, x1, y1]: skyline, bridge, far trees, stands, ...) that moving props must never cross. Checks only. */
+  statics: [number, number, number, number][];
+  meta: {
+    /** Dashes / ticks end this many days beyond the meet day (they are cut off smoothly at that ground position). */
+    endMarkPad: number;
+    /** Roadside furniture (props with `endsAtMeet`) fades out between these two distances from the meet day, in days (negative = before it). */
+    propEnd: [number, number];
+  };
 }
