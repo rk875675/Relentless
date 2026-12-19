@@ -39,6 +39,7 @@ const { StopsLayout, hitStop } = R('./stops');
 
 /* ---- mock Skia: records SVG fragments */
 let clipId = 0;
+let shaderId = 0;
 const esc = s => String(s);
 class Path {
   constructor(d = '') { this.d = d; }
@@ -52,7 +53,9 @@ class Paint {
   constructor() { this.color = '#000'; this.alpha = 1; this.style = 0; this.sw = 1; }
   setAntiAlias() {} setColor(c) { this.color = c; } setAlphaf(a) { this.alpha = a; } setStyle(s) { this.style = s; }
   setStrokeCap() {} setStrokeJoin() {} setStrokeWidth(w) { this.sw = w; }
-  attrs() { return this.style === 1 ? `fill="none" stroke="${this.color}" stroke-opacity="${this.alpha}" stroke-width="${this.sw.toFixed(3)}" stroke-linecap="round" stroke-linejoin="round"` : `fill="${this.color}" fill-opacity="${this.alpha}"`; }
+  setShader(sh) { this.shader = sh; }
+  attrs() {
+    if (this.shader) return `fill="url(#${this.shader.id})"`; return this.style === 1 ? `fill="none" stroke="${this.color}" stroke-opacity="${this.alpha}" stroke-width="${this.sw.toFixed(3)}" stroke-linecap="round" stroke-linejoin="round"` : `fill="${this.color}" fill-opacity="${this.alpha}"`; }
 }
 class Canvas {
   constructor() { this.frag = ''; this.stack = []; this.open = 0; }
@@ -64,6 +67,11 @@ class Canvas {
   scale(x, y) { this._g(`transform="scale(${x} ${y})"`); }
   clipPath(p) { const id = 'c' + ++clipId; this.frag += `<clipPath id="${id}"><path d="${p.d}"/></clipPath>`; this._g(`clip-path="url(#${id})"`); }
   drawPath(p, paint) { this.frag += `<path d="${p.d}" ${paint.attrs()}/>`; }
+  drawCircle(x, y, r, paint) {
+    const sh = paint.shader;
+    const stop = ([o, c]) => { const m = c.match(/rgba\((\d+),(\d+),(\d+),([\d.]+)\)/); return `<stop offset="${o}" stop-color="rgb(${m[1]},${m[2]},${m[3]})" stop-opacity="${m[4]}"/>`; };
+    this.frag += (sh ? `<defs><radialGradient id="${sh.id}">${sh.stops.map(stop).join('')}</radialGradient></defs>` : '') + `<circle cx="${x}" cy="${y}" r="${r}" ${paint.attrs()}/>`;
+  }
   drawRect(r, paint) { this.frag += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" ${paint.attrs()}/>`; }
   drawSvg(dom) { this.frag += dom.svg.replace(/^<svg /, '<svg x="0" y="0" '); }   // sizes passed by the app always equal the svg's own width/height
   drawPicture(pic) { this.frag += pic.frag; }
@@ -76,8 +84,9 @@ const Skia = {
   SVG: { MakeFromString: svg => ({ svg }) },
   XYWHRect: (x, y, w, h) => ({ x, y, w, h }),
   Color: c => c,
+  Shader: { MakeRadialGradient: (_c, _r, colors, pos) => ({ id: 'rg' + ++shaderId, stops: colors.map((c, i) => [pos[i], c]) }) },
 };
-const S = { Skia, PaintStyle: { Fill: 0, Stroke: 1 }, StrokeCap: { Round: 1 }, StrokeJoin: { Round: 1 }, ClipOp: { Intersect: 1 } };
+const S = { Skia, TileMode: { Clamp: 0 }, PaintStyle: { Fill: 0, Stroke: 1 }, StrokeCap: { Round: 1 }, StrokeJoin: { Round: 1 }, ClipOp: { Intersect: 1 } };
 
 /* ---- frames */
 const chrome = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
@@ -96,7 +105,7 @@ const MFT = 7, MFM = 31, MCARD = 393, MCARD_INSET = 18, SW = 393, SH = 574;
 const MTITLES = ['Remembering Your Why', 'Building Your Pre-Race Routine', 'Cue Words', 'Set Your Week', 'Key Workout Plan', 'Reframe Practice', 'End of Week Reflection', 'Night Before Race Check-in', 'Breathing Reset', 'Free day'];
 const MMEETS = { marathon: ['RACE DAY · JAN 31', 'Riverfront Marathon'], track: ['MEET · JAN 30', 'Northside Indoor Invite'], xc: ['MEET · OCT 3', 'Lakeside Invitational'] };
 const mWrap = t => { if (t.length <= 15) return [t]; const sp = []; for (let i = 0; i < t.length; i++) if (t[i] === ' ') sp.push(i); let b = sp[0]; for (const i of sp) if (Math.abs(i - t.length / 2) < Math.abs(b - t.length / 2)) b = i; return [t.slice(0, b), t.slice(b + 1)]; };
-const { placePin, placeLabel, pinLayoutScale, labelLayoutScale, snapPx } = R('./stops');
+const { placePin, placeLabel, pinLayoutScale, labelLayoutScale, snapPx, focusAmount, BUMP } = R('./stops');
 
 function loadCourse(course) {
   const model = R(`./models/${course}`).default;
@@ -131,7 +140,7 @@ function composeSvg(C, specs, f, frames, pic, { card = true } = {}) {
     const sp = specs[fr.i], isM = fr.i === MFM;
     const col = isM ? '#ECCB5B' : fr.i === MFT ? '#7059B8' : fr.i < MFT ? '#322854' : '#2E2E33';
     const stk = isM ? '#B8982F' : fr.i < MFT ? '#7059B8' : '#55555E';
-    let s = `<g opacity="${fr.pe.toFixed(3)}"><ellipse cx="${fr.x}" cy="${fr.y}" rx="${15 * fr.s}" ry="${7.5 * fr.s}" fill="#111114" fill-opacity=".88"/><g transform="translate(${fr.x} ${fr.y}) scale(${fr.s})"><path d="M0 0L-19.4 -21.7A26 26 0 1 1 19.4 -21.7Z" fill="${col}" stroke="${stk}" stroke-width="1.6"/>`;
+    let s = `<g opacity="${fr.pe.toFixed(3)}"><ellipse cx="${fr.x}" cy="${fr.y}" rx="${15.6 * fr.sg}" ry="${7.8 * fr.sg}" fill="#111114" fill-opacity="${(0.88 * (1 - 0.22 * fr.h)).toFixed(3)}"/><g transform="translate(${fr.x} ${fr.y - fr.lift}) scale(${fr.s})"><path d="M0 0L-19.4 -21.7A26 26 0 1 1 19.4 -21.7Z" fill="${col}" stroke="${stk}" stroke-width="1.6"/>`;
     s += isM
       ? `<path d="M-9 -26V-52M-9 -52h19l-5 7l5 7h-19" fill="#3B2F0A" stroke="#3B2F0A" stroke-width="3" stroke-linejoin="round"/>`
       : fr.i === MFT ? `<path d="M-6 -50v22l17 -11z" fill="#fff"/>` : `<text x="0" y="-33" font-size="18" fill="#fff" fill-opacity=".85" text-anchor="middle" font-family="Segoe UI,sans-serif" font-weight="600">${fr.i - MFT}</text>`;
@@ -146,7 +155,7 @@ function composeSvg(C, specs, f, frames, pic, { card = true } = {}) {
     }
     return s;
   }).join('');
-  const ring = `<ellipse cx="${geo.cx(geo.Y(0))}" cy="${geo.Y(0)}" rx="30" ry="15" fill="#7059B833" stroke="#9B82D4" stroke-opacity=".7"/>`;
+  const ring = '';
   const cardSvg = card ? `<rect x="${MCARD_INSET}" y="${MCARD}" width="${SW - 2 * MCARD_INSET}" height="${SH - MCARD + 30}" rx="18" fill="#222225" stroke="#ffffff22"/><text x="${SW / 2}" y="${MCARD + 34}" font-family="Segoe UI,sans-serif" font-size="12" font-weight="700" fill="#9B82D4" text-anchor="middle" letter-spacing=".5">${f >= MFM - 0.5 ? 'RACE DAY' : 'DAY ' + (Math.round(f) - MFT + 1)}</text><text x="${SW / 2}" y="${MCARD + 60}" font-family="Segoe UI,sans-serif" font-size="19" font-weight="700" fill="#ECECF2" text-anchor="middle">${mWrap(Math.round(f) >= MFM ? MMEETS[C.course][1] : MTITLES[Math.round(f) % MTITLES.length])[0]}</text>` : '';
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${SW}" height="${SH}" viewBox="0 0 ${SW} ${SH}"><rect width="${SW}" height="${SH}" fill="#1A1A1B"/>${nested(model.bgSvg)}${model.roadSvg ? nested(model.roadSvg) : ''}${pic.frag}${ring}${glow}${pins}${cardSvg}</svg>`;
 }
@@ -255,20 +264,21 @@ function runMotion(course) {
         if (pp) {
           if (pp2) res.pinAccel = Math.max(res.pinAccel, Math.hypot(fr.x - 2 * pp.x + pp2.x, fr.y - 2 * pp.y + pp2.y) - (0.5 * Math.hypot(fr.x - pp.x, fr.y - pp.y) + 2));
           const r1 = Math.min(1, fr.s / Lp), r0 = Math.min(1, pp.s / Lp);
-          const predR = Math.abs((40 * geo.Wq(fr.q) / 52) * (isM ? 1.3 : 1) - (40 * geo.Wq(pp.q) / 52) * (isM ? 1.3 : 1)) / Lp;
+          const sOf = q => (40 * geo.Wq(q) / 52) * (isM ? 1.3 : 1) * (1 + BUMP * focusAmount(q));
+          const predR = Math.abs(sOf(fr.q) - sOf(pp.q)) / Lp;
           res.pinScaleStep = Math.max(res.pinScaleStep, Math.abs(Math.abs(r1 - r0) - predR) + (r1 > 1 ? 1 : 0));
           res.pinAlphaStep = Math.max(res.pinAlphaStep, Math.abs(fr.pe - pp.pe));
           for (const { k, pr } of CFG) {
-            placePin(fr.x, fr.y, fr.s, Lp, k, pr, pl);
+            placePin(fr.x, fr.y - fr.lift, fr.s, Lp, k, pr, pl);
             const left = pl.tx + pl.ox * (1 - pl.scale);
             res.pinPlaceErr = Math.max(res.pinPlaceErr, Math.abs(left * pr - Math.round(left * pr)), pl.scale > 1 ? 1 : 0);
-            const pa = placePin(pp.x, pp.y, pp.s, Lp, k, pr, { tx: 0, ty: 0, scale: 0, ox: 0, oy: 0 });
+            const pa = placePin(pp.x, pp.y - pp.lift, pp.s, Lp, k, pr, { tx: 0, ty: 0, scale: 0, ox: 0, oy: 0 });
             const dl = (pl.tx + pl.ox * (1 - pl.scale)) - (pa.tx + pa.ox * (1 - pa.scale));
             const expect = (fr.x - pp.x) * k - pl.ox * (pl.scale - pa.scale);
             res.pinPlaceErr = Math.max(res.pinPlaceErr, Math.abs(dl - expect) - 1 / pr);
           }
         }
-        pinPrev2.set(fr.i, pp); pinPrev.set(fr.i, { x: fr.x, y: fr.y, s: fr.s, q: fr.q, pe: fr.pe });
+        pinPrev2.set(fr.i, pp); pinPrev.set(fr.i, { x: fr.x, y: fr.y, s: fr.s, q: fr.q, pe: fr.pe, lift: fr.lift });
         // label
         const lp = labPrev.get(fr.i), lp2 = labPrev2.get(fr.i);
         if (lp) {

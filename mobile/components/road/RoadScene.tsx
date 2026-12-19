@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import Svg, { Circle, Ellipse, G, Line, Path, Rect, SvgXml } from 'react-native-svg';
+import Svg, { Circle, Defs, Ellipse, G, Line, Path, RadialGradient, Rect, Stop, SvgXml } from 'react-native-svg';
 import { colors } from '@/lib/theme';
 import { topicColorHex } from '@/lib/road/colors';
 import { diffDays, monthDayUpper, weekdayFullUpper } from '@/lib/road/format';
@@ -567,8 +567,6 @@ export function RoadSceneView({
   );
 
   const todayKind: PinKind = todayDone ? 'doneToday' : todayTodo ? 'today' : 'todayFree';
-  const todayRingRx = 30;
-
   const meetGround = groundShadow(meetStop.x, meetStop.y, SHADOW_RX.meet);
   const next2Ground = next2Day ? groundShadow(next2.x, next2.y, SHADOW_RX.next2) : null;
   const next1Ground = next1Day
@@ -576,31 +574,17 @@ export function RoadSceneView({
       ? groundShadow(next1.x, next1.y, SHADOW_RX.next1Done, { stroke: '#9B82D4', width: 1.2, opacity: 0.6 })
       : groundShadow(next1.x, next1.y, SHADOW_RX.next1)
     : null;
+  // The focus stop stands in a soft pool of light on the road (a feathered radial gradient flattened like the road, no outline).
   const todayGround = (
     <>
-      {todayDone ? (
-        <Ellipse
-          cx={today.x}
-          cy={today.y}
-          rx={todayRingRx}
-          ry={todayRingRx / 2}
-          fill="none"
-          stroke="#52525B"
-          strokeWidth={1.2}
-        />
-      ) : (
-        <Ellipse
-          cx={today.x}
-          cy={today.y}
-          rx={todayRingRx}
-          ry={todayRingRx / 2}
-          fill="#7059B8"
-          fillOpacity={0.16}
-          stroke="#9B82D4"
-          strokeOpacity={0.7}
-          strokeWidth={1.2}
-        />
-      )}
+      <Defs>
+        <RadialGradient id="focusPool" cx="0.5" cy="0.5" r="0.5">
+          <Stop offset="0" stopColor="#D8D4F5" stopOpacity={0.3} />
+          <Stop offset="0.45" stopColor="#D8D4F5" stopOpacity={0.13} />
+          <Stop offset="1" stopColor="#D8D4F5" stopOpacity={0} />
+        </RadialGradient>
+      </Defs>
+      <Ellipse cx={today.x} cy={today.y} rx={38} ry={17} fill="url(#focusPool)" />
       {groundShadow(today.x, today.y, SHADOW_RX.today)}
     </>
   );

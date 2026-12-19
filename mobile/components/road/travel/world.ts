@@ -90,6 +90,18 @@ const jit = (n: number, a: number) => {
   const x = Math.sin(n * 12.9898 + a * 78.233) * 43758.5453;
   return x - Math.floor(x);
 };
+/**
+ * The ground light under the focus stop: a soft pool on the road, a feathered radial gradient (faint cool-white / lavender,
+ * no outline) squashed to the road's perspective. Radius in scene px, and the squash (height / width) per course.
+ */
+const POOL_RX = 50;
+const POOL_FLAT: Record<string, number> = { marathon: 0.5, track: 0.46, xc: 0.44 };
+const POOL_STOPS: [number, string][] = [
+  [0, 'rgba(216,212,245,0.3)'],
+  [0.4, 'rgba(216,212,245,0.15)'],
+  [0.72, 'rgba(216,212,245,0.05)'],
+  [1, 'rgba(216,212,245,0)'],
+];
 const NUM_STR: string[] = Array.from({ length: 100 }, (_, i) => String(i));
 
 /** Wider glyph cells (the stroke font is drawn narrow); x coordinates of the path are scaled, advance widths too. */
@@ -293,6 +305,20 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
     return strokePaint;
   };
   const layerPaint = Skia.Paint();
+  const poolPaint = Skia.Paint();
+  poolPaint.setAntiAlias(true);
+  poolPaint.setShader(
+    Skia.Shader.MakeRadialGradient(
+      { x: 0, y: 0 },
+      1,
+      POOL_STOPS.map(([, c]) => Skia.Color(c)),
+      POOL_STOPS.map(([o]) => o),
+      S.TileMode.Clamp,
+    ),
+  );
+  const poolFlat = POOL_FLAT[model.course] ?? 0.5;
+  const poolY = Y(0);
+  const poolX = geo.cx(poolY);
 
   const glyphPaths = new Map<string, SkPath>();
   const glyphPath = (ch: string): SkPath | null => {
@@ -680,6 +706,12 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
       drawShapes(c, qm, gold);
       drawFinishBand(c, qm);
     }
+    // the focus spot's light lies on the road, under everything that stands on it (the pins are drawn over the picture)
+    c.save();
+    c.translate(poolX, poolY);
+    c.scale(POOL_RX, POOL_RX * poolFlat);
+    c.drawCircle(0, 0, 1, poolPaint);
+    c.restore();
     for (let i = 0; i < poolN; i++) drawItem(c, pool[i]);
 
     c.drawPicture(assets.fog);

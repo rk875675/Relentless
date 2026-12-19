@@ -294,7 +294,6 @@ const StaticLayer = memo(function StaticLayer({
 // the opacity; positions are rounded to the device pixel (1 / PixelRatio) and nothing else. See placePin / placeLabel.
 const PR = PixelRatio.get();
 const snap = (v: number) => snapPx(v, PR);
-const PIN_TIP_Y_UNITS = 65;
 
 const PinGlyph = memo(function PinGlyph({
   kind,
@@ -445,7 +444,12 @@ function StopView({ fr, vis, k, L }: { fr: StopFrame; vis: DayVisual; k: number;
 
   const Lp = vis.meet ? L.pinMeet : L.pin;
   const pk = k * Lp; // points per pin-box unit: constant
-  const pin = placePin(fr.x, fr.y, fr.s, Lp, k, PR, pinPl);
+  // the pin lifts off the road as it arrives at the focus; its ground shadow stays on the road
+  const pin = placePin(fr.x, fr.y - fr.lift, fr.s, Lp, k, PR, pinPl);
+  // (laid out once at the largest shadow, then scaled about its centre like everything else)
+  const shW = 31.2 * Lp * k;
+  const shH = 15.6 * Lp * k;
+  const shR = Math.min(1, fr.sg / Lp);
 
   let label: ReactNode = null;
   if (lab && lab.opacity > 0.01) {
@@ -503,6 +507,20 @@ function StopView({ fr, vis, k, L }: { fr: StopFrame; vis: DayVisual; k: number;
       <View
         pointerEvents="none"
         style={[
+          styles.groundShadow,
+          {
+            width: shW,
+            height: shH,
+            borderRadius: shH,
+            opacity: fr.pe * 0.88 * (1 - 0.22 * fr.h),
+            transformOrigin: [shW / 2, shH / 2, 0],
+            transform: [{ translateX: snap(fr.x * k - shW / 2) }, { translateY: snap(fr.y * k - shH / 2) }, { scale: shR }],
+          },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
           styles.pinBox,
           {
             width: PIN_BOX_W * pk,
@@ -513,12 +531,6 @@ function StopView({ fr, vis, k, L }: { fr: StopFrame; vis: DayVisual; k: number;
           },
         ]}
       >
-        <View
-          style={[
-            styles.groundShadow,
-            { left: 10.4 * pk, top: (PIN_TIP_Y_UNITS - 7.8) * pk, width: 31.2 * pk, height: 15.6 * pk, borderRadius: 16 * pk },
-          ]}
-        />
         <PinGlyph kind={vis.kind} opacity={vis.pinOpacity} backing={vis.backing} w={PIN_BOX_W * pk} h={PIN_BOX_H * pk} />
       </View>
       {label}
@@ -871,9 +883,6 @@ function SkiaTravelRoad({
 
   // ---- chips
   const { Canvas, Group, Picture } = S;
-  const focusDone = road.days[focusIdx]?.status === 'today_done' || road.days[focusIdx]?.status === 'done';
-  const ringX = geo.cx(geo.Y(0));
-  const ringY = geo.Y(0);
 
   const stage = (
     <>
@@ -889,21 +898,6 @@ function SkiaTravelRoad({
 
         {/* pins and labels: laid out once, moved and scaled (<= 1) per frame; see the note above PinGlyph */}
         <View pointerEvents="none" style={[styles.overlay, { width: SCENE_W * k, height: SCENE_H * k }]}>
-          <View
-            style={[
-              styles.ring,
-              {
-                left: snap((ringX - 30) * k),
-                top: snap((ringY - 15) * k),
-                width: 60 * k,
-                height: 30 * k,
-                borderRadius: 30 * k,
-                borderWidth: 1.2 * k,
-                backgroundColor: focusDone ? 'transparent' : 'rgba(112, 89, 184, 0.16)',
-                borderColor: focusDone ? '#52525B' : 'rgba(155, 130, 212, 0.7)',
-              },
-            ]}
-          />
           {meetFrame && meetFrame.pe > 0.02 ? (
             <MeetGlow x={meetFrame.x} y={meetFrame.y} s={meetFrame.s} sMax={L.pinMeet} k={k} opacity={meetFrame.pe} />
           ) : null}
@@ -988,11 +982,10 @@ const styles = StyleSheet.create({
     left: 0,
     top: 0,
   },
-  ring: { position: 'absolute' },
   // pins and labels are laid out once (see StopView); only their transform and opacity change per frame
   pinBox: { position: 'absolute', left: 0, top: 0 },
   pinSvg: { position: 'absolute', left: 0, top: 0 },
-  groundShadow: { position: 'absolute', backgroundColor: '#111114', opacity: 0.88 },
+  groundShadow: { position: 'absolute', left: 0, top: 0, backgroundColor: '#111114' },
   labelBox: { position: 'absolute', left: 0, top: 0 },
   tick: { position: 'absolute', backgroundColor: '#45454E' },
   tickDot: { position: 'absolute', backgroundColor: '#9B82D4' },

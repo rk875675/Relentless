@@ -8,6 +8,17 @@ export const LABEL_BOX_W = 150;
 export const MEET_BOX_W = 190;
 /** The meet stop is the star of the road: its pin is drawn this much larger than the others. */
 export const MEET_PIN_SCALE = 1.3;
+/** The stop arriving at the focus grows by this much (1 + BUMP at the focus) over BUMP_RANGE days either side, and lifts by LIFT scene units. */
+export const BUMP = 0.18;
+export const BUMP_RANGE = 0.6;
+export const LIFT = 3.6;
+/** How far the pin's ground shadow grows at the focus (it stays on the road and gets softer). */
+export const SHADOW_GROW = 0.14;
+/** 0..1: how much a stop `q` days from the focus is "arriving" (smooth, flat at the focus and at the edge of its range). */
+export function focusAmount(q: number): number {
+  const t = Math.max(0, 1 - Math.abs(q) / BUMP_RANGE);
+  return t * t * (3 - 2 * t);
+}
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 export interface StopSpec {
@@ -44,8 +55,14 @@ export interface StopFrame {
   /** pin tip (scene units) */
   x: number;
   y: number;
-  /** pin scale (the pin box is 52 x 65 with its tip at 26, 63.7) */
+  /** pin scale incl. the arrival bump (the pin box is 52 x 65 with its tip at 26, 63.7) */
   s: number;
+  /** 0..1 focus amount (see focusAmount) */
+  h: number;
+  /** the pin is lifted off its ground point by this much (scene units) */
+  lift: number;
+  /** scale of the ground shadow, which stays on the road */
+  sg: number;
   /** pin opacity */
   pe: number;
   label: LabelFrame | null;
@@ -136,14 +153,19 @@ export class StopsLayout {
       let st = this.state.get(i);
       if (!st) {
         const label: LabelFrame = { side: spec.pref, left: 0, top: 0, boxW: spec.boxW ?? LABEL_BOX_W, scale: 1, opacity: 0, tick: 0, tickAlpha: 0 };
-        st = { side: spec.pref, flip: null, alpha: 0, target: 0, edge: NaN, frame: { i, q: 0, x: 0, y: 0, s: 0, pe: 0, label } };
+        st = { side: spec.pref, flip: null, alpha: 0, target: 0, edge: NaN, frame: { i, q: 0, x: 0, y: 0, s: 0, h: 0, lift: 0, sg: 0, pe: 0, label } };
         this.state.set(i, st);
       }
       const fr = st.frame;
       fr.q = q;
       fr.x = x;
       fr.y = y;
-      fr.s = spec.meet ? s0 * MEET_PIN_SCALE : s0;
+      const h = focusAmount(q);
+      const base = spec.meet ? s0 * MEET_PIN_SCALE : s0;
+      fr.s = base * (1 + BUMP * h);
+      fr.h = h;
+      fr.lift = LIFT * h;
+      fr.sg = base * (1 + SHADOW_GROW * h);
       fr.pe = pe;
       out.push(fr);
     }
@@ -290,10 +312,10 @@ export const PIN_TIP_Y = 65;
 /** Round a length in points to the device pixel grid. */
 export const snapPx = (v: number, pr: number) => Math.round(v * pr) / pr;
 
-/** The scale a pin's layout is drawn at: the largest `StopFrame.s` of its kind (the meet's pin is bigger). */
+/** The scale a pin's layout is drawn at: the largest `StopFrame.s` of its kind (the meet's pin is bigger; every pin can arrive at the focus: + BUMP). */
 export function pinLayoutScale(geo: Geometry, meet: boolean): number {
   const wMax = Math.max(...geo.model.map.w);
-  return ((40 * wMax) / 52) * (meet ? MEET_PIN_SCALE : 1);
+  return ((40 * wMax) / 52) * (meet ? MEET_PIN_SCALE : 1) * (1 + BUMP);
 }
 
 /** The scale a label's layout is drawn at: the largest `LabelFrame.scale`. */
