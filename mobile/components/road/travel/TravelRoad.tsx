@@ -24,6 +24,7 @@ import {
   useState,
 } from 'react';
 import {
+  AccessibilityInfo,
   Animated,
   AppState,
   Easing,
@@ -48,6 +49,7 @@ import type { ActiveRoad, Course } from '@/lib/road/types';
 import { AddMeetLabel, ANCHORS, CARD_SIDE_INSET, CARD_TOP, GOLD, Pin, RoadScene, SCENES } from '../RoadScene';
 import { createGeometry, type Geometry } from './geometry';
 import { createAssets, createWorld, type Assets, type World } from './world';
+import { AmbientBackLayer, AmbientFrontLayer } from './AmbientLayer';
 import { buildVisuals, raceTagFor, type DayVisual } from './dayVisuals';
 import {
   hitStop,
@@ -604,6 +606,60 @@ function SkiaTravelRoad({
   const geo: Geometry = useMemo(() => createGeometry(model), [model]);
   const assets: Assets = useMemo(() => createAssets(S, model), [S, model]);
   const world: World = useMemo(() => createWorld(S, geo, assets), [S, geo, assets]);
+
+  // Dispose replaced static asset pictures shortly after a course switch so switching courses never piles up SkPictures.
+  const prevAssetsRef = useRef<Assets | null>(null);
+  const staleAssetsRef = useRef<Assets[]>([]);
+  useEffect(() => {
+    const prev = prevAssetsRef.current;
+    prevAssetsRef.current = assets;
+    if (!prev || prev === assets) return;
+    staleAssetsRef.current.push(prev);
+    const id = setTimeout(() => {
+      const batch = staleAssetsRef.current.splice(0);
+      for (const a of batch) {
+        a.bg.dispose();
+        a.road?.dispose();
+        a.fog.dispose();
+        for (const sp of a.sprites) sp.dispose();
+      }
+    }, 180);
+    return () => clearTimeout(id);
+  }, [assets]);
+  useEffect(
+    () => () => {
+      const batch = staleAssetsRef.current.splice(0);
+      for (const a of batch) {
+        a.bg.dispose();
+        a.road?.dispose();
+        a.fog.dispose();
+        for (const sp of a.sprites) sp.dispose();
+      }
+    },
+    [],
+  );
+
+  // Ambient layer pauses when Reduce Motion is on or the app is backgrounded.
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
+  useEffect(() => {
+    let alive = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((on) => {
+        if (alive) setReduceMotion(on);
+      })
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
+    return () => {
+      alive = false;
+      sub.remove();
+    };
+  }, []);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => setAppActive(state === 'active'));
+    return () => sub.remove();
+  }, []);
+  const ambientActive = !reduceMotion && appActive;
   const timeline = useMemo(() => ({ today: todayIdx, meet: meetIdx }), [todayIdx, meetIdx]);
   const visuals = useMemo(
     () => buildVisuals(course, road.days, todayIdx, meet, meetIdx, model.label.sides),
@@ -908,9 +964,11 @@ function SkiaTravelRoad({
     <>
       <View style={{ width, height: sceneH, overflow: 'hidden', backgroundColor: colors.background }}>
         <StaticLayer S={S} assets={assets} k={k} width={width} height={sceneH} />
+        <AmbientBackLayer course={course} width={width} height={sceneH} k={k} active={ambientActive} />
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <SkiaPictureView picture={picture} style={{ width, height: sceneH }} />
         </View>
+        <AmbientFrontLayer course={course} width={width} height={sceneH} k={k} active={ambientActive} />
 
         {/* pins and labels: laid out once, moved and scaled (<= 1) per frame; see the note above PinGlyph */}
         <View pointerEvents="none" style={[styles.overlay, { width: SCENE_W * k, height: SCENE_H * k }]}>

@@ -19,7 +19,7 @@ import { writeRoadWidget } from '@/lib/widget-snapshot';
 import { devResetRoad } from '@/lib/road/api';
 import { refreshRoad, useRoadState } from '@/lib/road/state';
 import { useRoadHeaderStats } from '@/lib/road/use-header-stats';
-import type { ActiveRoad } from '@/lib/road/types';
+import type { ActiveRoad, Course } from '@/lib/road/types';
 import { Skeleton } from '@/components/Skeleton';
 import { DoneCard } from './DoneCard';
 import { RoadHeader } from './RoadHeader';
@@ -40,6 +40,13 @@ const ROAD_AREA_GAP = 8;
 /** R Score badge: ~10 pt below the week strip, 12 pt from the right edge. */
 const BADGE_BELOW_STRIP = 10;
 const BADGE_RIGHT = 12;
+
+const TESTER_COURSES: Course[] = ['track', 'marathon', 'xc'];
+const COURSE_LABEL: Record<Course, string> = {
+  track: 'Track',
+  marathon: 'Marathon',
+  xc: 'XC',
+};
 function RoadHomeSkeleton() {
   return (
     <View style={styles.screen}>
@@ -130,6 +137,22 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
 
   const todayDone = road.today.status === 'today_done';
 
+  // Tester-only local course switcher (cycles Track / Marathon / XC instantly without mutating DB).
+  const [courseOverride, setCourseOverride] = useState<Course | null>(null);
+  const activeCourse: Course = isTester && courseOverride ? courseOverride : road.course;
+  const displayRoad = useMemo(
+    () => (activeCourse === road.course ? road : { ...road, course: activeCourse }),
+    [road, activeCourse],
+  );
+  const cycleCourse = useCallback(() => {
+    void Haptics.selectionAsync().catch(() => {});
+    setCourseOverride((cur) => {
+      const current = cur ?? road.course;
+      const idx = TESTER_COURSES.indexOf(current);
+      return TESTER_COURSES[(idx + 1) % TESTER_COURSES.length];
+    });
+  }, [road.course]);
+
   // The travelling Road reports the focused whole day (index into road.days); the card and the week strip follow it.
   const todayIdx = useMemo(() => roadIndices(road).today, [road]);
   const [focus, setFocus] = useState(todayIdx);
@@ -203,7 +226,7 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
       <View style={[styles.roadArea, { paddingBottom: TAB_ROW_HEIGHT + insets.bottom + 8 }]}>
         <TravelRoad
           ref={travelRef}
-          road={road}
+          road={displayRoad}
           onAddMeet={() => router.push('/road-meets' as any)}
           onFocusDay={setFocus}
           topInset={banner ? BANNER_H + BANNER_GAP : 0}
@@ -223,6 +246,22 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
             )}
           </View>
         </TravelRoad>
+        {isTester ? (
+          <Pressable
+            onPress={cycleCourse}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Switch course mode, currently ${COURSE_LABEL[activeCourse]}`}
+            style={({ pressed }) => [
+              styles.courseSwitch,
+              { top: BADGE_BELOW_STRIP - ROAD_AREA_GAP + (banner ? BANNER_H + BANNER_GAP : 0) },
+              pressed && styles.courseSwitchPressed,
+            ]}
+          >
+            <Ionicons name="swap-horizontal" size={12} color={colors.textSecondary} />
+            <Text style={styles.courseSwitchText}>{COURSE_LABEL[activeCourse]}</Text>
+          </Pressable>
+        ) : null}
         {road.r_score ? (
           <View
             pointerEvents="box-none"
@@ -287,6 +326,30 @@ const styles = StyleSheet.create({
     right: BADGE_RIGHT,
     zIndex: 20,
     elevation: 20,
+  },
+  courseSwitch: {
+    position: 'absolute',
+    left: BADGE_RIGHT,
+    zIndex: 20,
+    elevation: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: 'rgba(24, 24, 28, 0.86)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  courseSwitchPressed: {
+    opacity: 0.72,
+  },
+  courseSwitchText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textPrimary,
+    letterSpacing: 0.2,
   },
   wordmarkHold: {
     position: 'absolute',
