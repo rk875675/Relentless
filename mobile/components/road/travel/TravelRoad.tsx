@@ -29,6 +29,7 @@ import {
   type PanResponderGestureState,
   PanResponder,
   type PanResponderInstance,
+  PixelRatio,
   Pressable,
   StyleSheet,
   Text,
@@ -78,6 +79,10 @@ const PIN_BOX_W = 52;
 const PIN_BOX_H = 69;
 const PIN_TIP_X = 26;
 const PIN_TIP_Y = 65;
+/** Meet chip: height (pt), gap above the docked card's top edge (pt), and half its widest plausible width (edge clamp). */
+const CHIP_H = 28;
+const CHIP_GAP = 11;
+const CHIP_HALF_W = 80;
 
 export type TravelRoadHandle = {
   /**
@@ -99,6 +104,11 @@ type Props = {
   onFocusDay?: (index: number) => void;
   /** Road Home: space (px) kept clear at the top of the road area for an overlay banner; the chips sit below it. */
   topInset?: number;
+  /**
+   * Road Home: how many points at the bottom of the road area the docked card covers (its measured height). The meet
+   * chip stands just above that strip and labels are kept out of it. Absent / 0: estimated from the card's dock row.
+   */
+  occludedBottom?: number;
   /** Docked over the scene's bottom edge (the card for the focused day). */
   children?: ReactNode;
   /**
@@ -173,6 +183,7 @@ function FillArea({
   panHandlers,
   topRef,
   onSize,
+  onStageTop,
 }: {
   children: ReactNode;
   overlay?: ReactNode;
@@ -181,12 +192,17 @@ function FillArea({
   /** Written with the stage's current top offset (px, <= 0) each render, for hit testing. */
   topRef?: { current: number };
   onSize?: (width: number, height: number) => void;
+  /** Called when the stage's top offset (px, <= 0) changes. */
+  onStageTop?: (top: number) => void;
 }) {
   const [h, setH] = useState(0);
   const [stageH, setStageH] = useState(0);
   const ready = h > 0 && stageH > 0;
   const top = ready ? Math.min(0, h - stageH) : 0;
   if (topRef) topRef.current = top;
+  useEffect(() => {
+    onStageTop?.(top);
+  }, [top, onStageTop]);
   return (
     <View
       ref={rootRef}
@@ -260,41 +276,142 @@ const StaticLayer = memo(function StaticLayer({
   );
 });
 
-const PinGlyph = memo(function PinGlyph({ kind, opacity, backing }: Pick<DayVisual, 'kind'> & { opacity: number; backing: boolean }) {
+// Crisp pins and labels. iOS rasterizes an RN view (text, SVG) once at its laid-out size and device scale; a `transform:
+// scale` just stretches or shrinks that bitmap. So nothing here is ever laid out small and scaled UP, and when the road
+// is at rest nothing is scaled at all: every size below is multiplied into real points (scene units x k x the item's
+// own perspective scale) and positions are snapped to whole device pixels. While the road moves, an item is laid out
+// at its scale rounded UP to a small step and shrunk by the (>= 0.97) remainder, so the font size is not re-laid out
+// on every frame; the moment the road is still (settled, or the finger paused) it is re-laid at the exact size.
+const FIT_STEP = 0.03;
+const PR = PixelRatio.get();
+const snap = (v: number) => Math.round(v * PR) / PR;
+
+/** Layout scale `L` (>= target) and the shrink `r` (<= 1) that brings an item laid out at `L` down to `target`. */
+function fit(target: number, still: boolean): { L: number; r: number } {
+  if (still) return { L: target, r: 1 };
+  const L = Math.ceil(target / FIT_STEP - 1e-6) * FIT_STEP;
+  return { L, r: target / L };
+}
+
+const PinGlyph = memo(function PinGlyph({
+  kind,
+  opacity,
+  backing,
+  w,
+  h,
+}: Pick<DayVisual, 'kind'> & { opacity: number; backing: boolean; w: number; h: number }) {
   return (
-    <Svg width={PIN_BOX_W} height={PIN_BOX_H} viewBox="0 -1 40 53" style={styles.pinSvg}>
+    <Svg width={w} height={h} viewBox="0 -1 40 53" style={styles.pinSvg}>
       <Pin kind={kind} x={20} y={49} w={40} opacity={opacity} backing={backing} />
     </Svg>
   );
 });
 
-const LabelBody = memo(function LabelBody({ vis, right }: { vis: DayVisual; right: boolean }) {
+const LabelBody = memo(function LabelBody({ vis, right, M }: { vis: DayVisual; right: boolean; M: number }) {
+  const shadow = {
+    textShadowColor: SHADOW.textShadowColor,
+    textShadowOffset: { width: 0, height: SHADOW.textShadowOffset.height * M },
+    textShadowRadius: SHADOW.textShadowRadius * M,
+  };
   return (
     <>
-      <View style={[styles.eyebrowRow, right && styles.rowEnd]}>
-        {vis.dotColor ? <View style={[styles.dot, { backgroundColor: vis.dotColor }]} /> : null}
+      <View style={[styles.eyebrowRow, { gap: 6 * M }, right && styles.rowEnd]}>
+        {vis.dotColor ? (
+          <View style={{ width: 6 * M, height: 6 * M, borderRadius: 3 * M, backgroundColor: vis.dotColor }} />
+        ) : null}
         {vis.eyebrow.map((seg, i) => (
-          <Text key={i} style={[styles.eyebrow, vis.faint && styles.eyebrowFaint, { color: seg.color }]} numberOfLines={1}>
+          <Text
+            key={i}
+            style={[
+              styles.eyebrow,
+              shadow,
+              {
+                fontSize: (vis.faint ? 9.5 : 10.5) * M,
+                lineHeight: (vis.faint ? 12 : 13) * M,
+                letterSpacing: 0.5 * M,
+                color: seg.color,
+              },
+            ]}
+            numberOfLines={1}
+          >
             {seg.text}
           </Text>
         ))}
       </View>
       <View style={[styles.titleRow, right && styles.rowEnd]}>
         <Text
-          style={[styles.title, vis.strong && styles.titleStrong, vis.faint && styles.titleFaint, right && styles.textRight]}
+          style={[
+            styles.title,
+            shadow,
+            vis.strong && styles.titleStrong,
+            vis.faint && styles.titleFaint,
+            { fontSize: (vis.faint ? 12.5 : 14) * M, lineHeight: (vis.faint ? 15.5 : 17) * M },
+            right && styles.textRight,
+          ]}
           numberOfLines={2}
         >
           {vis.title}
         </Text>
-        {vis.check ? <Ionicons name="checkmark" size={11} color={colors.textPrimary} style={styles.titleCheck} /> : null}
+        {vis.check ? (
+          <Ionicons name="checkmark" size={11 * M} color={colors.textPrimary} style={{ marginLeft: 4 * M }} />
+        ) : null}
       </View>
     </>
   );
 });
 
-function StopView({ fr, vis }: { fr: StopFrame; vis: DayVisual }) {
+function StopView({ fr, vis, k, still }: { fr: StopFrame; vis: DayVisual; k: number; still: boolean }) {
   const lab = fr.label;
   const right = lab?.side === 'L'; // label on the left of the pin: text aligns to the right edge
+
+  const pin = fit(fr.s, still);
+  const pk = k * pin.L; // points per pin-box unit
+  const tipX = PIN_TIP_X * pk;
+  const tipY = PIN_TIP_Y * pk;
+
+  let label: ReactNode = null;
+  if (lab && lab.opacity > 0.01) {
+    const lf = fit(lab.scale, still);
+    const M = k * lf.L; // points per label unit
+    const bw = LABEL_BOX_W * M;
+    const edgeR = (lab.left + LABEL_BOX_W) * k; // right-side labels keep their right edge fixed
+    label = (
+      <View
+        pointerEvents="none"
+        style={[
+          styles.labelBox,
+          {
+            width: bw,
+            gap: 3 * M,
+            left: snap(right ? edgeR - bw : lab.left * k),
+            top: snap(lab.top * k),
+            opacity: lab.opacity * (vis.dim ? 0.68 : vis.faint ? 0.84 : 1),
+            alignItems: right ? 'flex-end' : 'flex-start',
+          },
+          lf.r < 0.9995 && { transformOrigin: right ? '100% 0px' : '0px 0px', transform: [{ scale: lf.r }] },
+        ]}
+      >
+        {lab.tick > 0 ? (
+          <>
+            <View
+              style={[
+                styles.tick,
+                { top: 14 * M, height: M, width: lab.tick * M, left: right ? bw + 8 * M : -8 * M - lab.tick * M },
+              ]}
+            />
+            <View
+              style={[
+                styles.tickDot,
+                { top: 12.5 * M, width: 4 * M, height: 4 * M, borderRadius: 2 * M, left: right ? bw + 6 * M : -10 * M },
+              ]}
+            />
+          </>
+        ) : null}
+        <LabelBody vis={vis} right={right} M={M} />
+      </View>
+    );
+  }
+
   return (
     <>
       <View
@@ -302,43 +419,26 @@ function StopView({ fr, vis }: { fr: StopFrame; vis: DayVisual }) {
         style={[
           styles.pinBox,
           {
+            width: PIN_BOX_W * pk,
+            height: PIN_BOX_H * pk,
             opacity: fr.pe,
-            transform: [{ translateX: fr.x - PIN_TIP_X }, { translateY: fr.y - PIN_TIP_Y }, { scale: fr.s }],
+            transformOrigin: `${tipX}px ${tipY}px`,
+            transform:
+              pin.r < 0.9995
+                ? [{ translateX: snap(fr.x * k - tipX) }, { translateY: snap(fr.y * k - tipY) }, { scale: pin.r }]
+                : [{ translateX: snap(fr.x * k - tipX) }, { translateY: snap(fr.y * k - tipY) }],
           },
         ]}
       >
-        <View style={styles.groundShadow} />
-        <PinGlyph kind={vis.kind} opacity={vis.pinOpacity} backing={vis.backing} />
-      </View>
-      {lab && lab.opacity > 0.01 ? (
         <View
-          pointerEvents="none"
           style={[
-            styles.labelBox,
-            {
-              left: lab.left,
-              top: lab.top,
-              opacity: lab.opacity * (vis.dim ? 0.68 : vis.faint ? 0.84 : 1),
-              alignItems: right ? 'flex-end' : 'flex-start',
-              transformOrigin: right ? '100% 0px' : '0px 0px',
-              transform: [{ scale: lab.scale }],
-            },
+            styles.groundShadow,
+            { left: 10.4 * pk, top: (PIN_TIP_Y - 7.8) * pk, width: 31.2 * pk, height: 15.6 * pk, borderRadius: 16 * pk },
           ]}
-        >
-          {lab.tick > 0 ? (
-            <>
-              <View
-                style={[
-                  styles.tick,
-                  { width: lab.tick, left: right ? LABEL_BOX_W + 8 : -8 - lab.tick },
-                ]}
-              />
-              <View style={[styles.tickDot, { left: right ? LABEL_BOX_W + 6 : -10 }]} />
-            </>
-          ) : null}
-          <LabelBody vis={vis} right={right} />
-        </View>
-      ) : null}
+        />
+        <PinGlyph kind={vis.kind} opacity={vis.pinOpacity} backing={vis.backing} w={PIN_BOX_W * pk} h={PIN_BOX_H * pk} />
+      </View>
+      {label}
     </>
   );
 }
@@ -388,11 +488,14 @@ function SkiaTravelRoad({
   focus,
   interactive,
   topInset = 0,
+  occludedBottom,
   width: widthProp,
 }: Props & { S: SkiaModule; handleRef: Ref<TravelRoadHandle> }) {
   const controlled = focus !== undefined || interactive === false;
   const win = useWindowDimensions();
   const [measured, setMeasured] = useState<number | null>(null);
+  const [areaH, setAreaH] = useState(0);
+  const [stageTop, setStageTop] = useState(0);
   const width = widthProp ?? measured ?? win.width;
   const k = width / SCENE_W;
   const sceneH = Math.round(SCENE_H * k);
@@ -602,8 +705,20 @@ function SkiaTravelRoad({
   );
 
   // ---- per-frame work (plain JS + one Skia picture)
-  const frames = layout.update(f);
+  // The docked card's top edge in scene units: normally CARD_TOP (the dock row); the measured card height, when given,
+  // can only pull it higher (a card taller than the room below the scene lifts the stage so it ends at the area's bottom).
+  const measuredCoverTop = !controlled && occludedBottom && occludedBottom > 0 && areaH > 0 ? (areaH - stageTop - occludedBottom) / k : CARD_TOP;
+  const coverTop = Math.min(CARD_TOP, Math.max(measuredCoverTop, CARD_TOP - 60));
+  const meetChipOpacity = meetIdx != null ? clamp((meetIdx - f - 3.7) / 0.7, 0, 1) : 0;
+  const showMeetChip = !controlled && !!meet && meetIdx != null && meetChipOpacity > 0;
+  // labels stay out of the covered strip, and out of the chip standing just above it while the chip shows
+  const labelCeiling = controlled ? Infinity : coverTop - 4 - (showMeetChip ? ((CHIP_H + CHIP_GAP) / k) * meetChipOpacity : 0);
+  const frames = layout.update(f, labelCeiling);
   framesRef.current = frames;
+  // exact (never-scaled) pins and labels whenever the road is not moving; see fit()
+  const prevFRef = useRef(f);
+  const still = Math.abs(f - Math.round(f)) < 0.004 || f === prevFRef.current;
+  prevFRef.current = f;
   const picture = world.draw(f, timeline);
   // labels ease toward their targets; keep frames coming until they have settled (the road may already have stopped)
   useEffect(() => {
@@ -616,13 +731,13 @@ function SkiaTravelRoad({
     const w = Math.round(e.nativeEvent.layout.width);
     if (w > 0 && w !== measured) setMeasured(w);
   };
-  const onAreaSize = (w: number) => {
+  const onAreaSize = (w: number, h: number) => {
     if (w > 0 && w !== measured) setMeasured(w);
+    setAreaH(h);
   };
 
   // ---- chips
   const awayFromToday = Math.abs(f - todayIdx) > 0.45;
-  const meetChipOpacity = meetIdx != null ? clamp((meetIdx - f - 3.7) / 0.7, 0, 1) : 0;
   const { Canvas, Group, Picture } = S;
   const focusDone = road.days[focusIdx]?.status === 'today_done' || road.days[focusIdx]?.status === 'done';
   const ringX = geo.cx(geo.Y(0));
@@ -640,14 +755,18 @@ function SkiaTravelRoad({
           </Canvas>
         </View>
 
-        {/* pins and labels, positioned per frame in scene units */}
-        <View pointerEvents="none" style={[styles.overlay, { transform: [{ scale: k }] }]}>
+        {/* pins and labels, positioned per frame in points (scene units x k). Never a scaled-up container: see fit() */}
+        <View pointerEvents="none" style={[styles.overlay, { width: SCENE_W * k, height: SCENE_H * k }]}>
           <View
             style={[
               styles.ring,
               {
-                left: ringX - 30,
-                top: ringY - 15,
+                left: snap((ringX - 30) * k),
+                top: snap((ringY - 15) * k),
+                width: 60 * k,
+                height: 30 * k,
+                borderRadius: 30 * k,
+                borderWidth: 1.2 * k,
                 backgroundColor: focusDone ? 'transparent' : 'rgba(112, 89, 184, 0.16)',
                 borderColor: focusDone ? '#52525B' : 'rgba(155, 130, 212, 0.7)',
               },
@@ -655,19 +774,31 @@ function SkiaTravelRoad({
           />
           {frames.map((fr) => {
             const vis = visuals[fr.i];
-            return vis ? <StopView key={fr.i} fr={fr} vis={vis} /> : null;
+            return vis ? <StopView key={fr.i} fr={fr} vis={vis} k={k} still={still} /> : null;
           })}
         </View>
 
         {!controlled && meetIdx == null && onAddMeet ? <AddMeetMarker course={course} width={width} onAddMeet={onAddMeet} /> : null}
 
-        {!controlled && meet && meetIdx != null && meetChipOpacity > 0 ? (
-          <View pointerEvents="box-none" style={[styles.meetChipRow, { top: CARD_TOP * k - 14 }]}>
+        {showMeetChip && meet && meetIdx != null ? (
+          // A gold pill CHIP_GAP above the docked card's top edge (the card is drawn over the scene's bottom, so the chip
+          // can never be under it), centred on the road's near end and kept clear of the screen edges.
+          <View
+            pointerEvents="box-none"
+            style={[styles.meetChipRow, { top: snap(coverTop * k - CHIP_GAP - CHIP_H) }]}
+          >
             <Pressable
               onPress={() => travelTo(meetIdx)}
               accessibilityRole="button"
+              accessibilityLabel={`Go to ${raceTagFor(course, meet)}`}
               disabled={meetChipOpacity < 0.5}
-              style={[styles.meetChip, { opacity: meetChipOpacity }]}
+              style={[
+                styles.meetChip,
+                {
+                  opacity: meetChipOpacity,
+                  transform: [{ translateX: snap(clamp(geo.cx(coverTop - (CHIP_GAP + CHIP_H / 2) / k) * k - width / 2, -(width / 2 - 8 - CHIP_HALF_W), width / 2 - 8 - CHIP_HALF_W)) }],
+                },
+              ]}
             >
               <Ionicons name="flag" size={12} color={GOLD} />
               <Text style={styles.meetChipText}>{raceTagFor(course, meet)}</Text>
@@ -704,7 +835,7 @@ function SkiaTravelRoad({
     </Pressable>
   ) : null;
   return (
-    <FillArea rootRef={rootRef} panHandlers={pan.panHandlers} topRef={stageTopRef} onSize={onAreaSize} overlay={backChip}>
+    <FillArea rootRef={rootRef} panHandlers={pan.panHandlers} topRef={stageTopRef} onSize={onAreaSize} onStageTop={setStageTop} overlay={backChip}>
       {stage}
     </FillArea>
   );
@@ -725,50 +856,23 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     top: 0,
-    width: SCENE_W,
-    height: SCENE_H,
-    transformOrigin: '0px 0px',
   },
-  ring: {
-    position: 'absolute',
-    width: 60,
-    height: 30,
-    borderRadius: 30,
-    borderWidth: 1.2,
-  },
-  pinBox: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    width: PIN_BOX_W,
-    height: PIN_BOX_H,
-    transformOrigin: `${PIN_TIP_X}px ${PIN_TIP_Y}px`,
-  },
+  ring: { position: 'absolute' },
+  // sizes, offsets and transform origins of pins and labels are set per frame in points (see StopView)
+  pinBox: { position: 'absolute', left: 0, top: 0 },
   pinSvg: { position: 'absolute', left: 0, top: 0 },
-  groundShadow: {
-    position: 'absolute',
-    left: 10.4,
-    top: PIN_TIP_Y - 7.8,
-    width: 31.2,
-    height: 15.6,
-    borderRadius: 16,
-    backgroundColor: '#111114',
-    opacity: 0.88,
-  },
-  labelBox: { position: 'absolute', width: LABEL_BOX_W, gap: 3 },
-  tick: { position: 'absolute', top: 14, height: 1, backgroundColor: '#45454E' },
-  tickDot: { position: 'absolute', top: 12.5, width: 4, height: 4, borderRadius: 2, backgroundColor: '#9B82D4' },
-  eyebrowRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  groundShadow: { position: 'absolute', backgroundColor: '#111114', opacity: 0.88 },
+  labelBox: { position: 'absolute' },
+  tick: { position: 'absolute', backgroundColor: '#45454E' },
+  tickDot: { position: 'absolute', backgroundColor: '#9B82D4' },
+  eyebrowRow: { flexDirection: 'row', alignItems: 'center' },
   rowEnd: { justifyContent: 'flex-end' },
-  dot: { width: 6, height: 6, borderRadius: 3 },
-  eyebrow: { fontSize: 10.5, lineHeight: 13, fontWeight: '700', letterSpacing: 0.5, ...SHADOW },
-  eyebrowFaint: { fontSize: 9.5, lineHeight: 12 },
+  eyebrow: { fontWeight: '700' },
   titleRow: { flexDirection: 'row', alignItems: 'center', maxWidth: '100%' },
-  title: { flexShrink: 1, fontSize: 14, lineHeight: 17, fontWeight: '600', color: '#ECECF2', ...SHADOW },
+  title: { flexShrink: 1, fontWeight: '600', color: '#ECECF2' },
   titleStrong: { fontWeight: '700', color: colors.textPrimary },
-  titleFaint: { fontSize: 12.5, lineHeight: 15.5, color: '#D2D2DA' },
+  titleFaint: { color: '#D2D2DA' },
   textRight: { textAlign: 'right' },
-  titleCheck: { marginLeft: 4 },
   backChip: {
     position: 'absolute',
     right: 18,
@@ -787,16 +891,16 @@ const styles = StyleSheet.create({
   backText: { fontSize: 12, fontWeight: '700', color: colors.textPrimary },
   meetChipRow: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   meetChip: {
-    height: 28,
-    paddingLeft: 8,
-    paddingRight: 10,
-    borderRadius: 14,
+    height: CHIP_H,
+    paddingLeft: 10,
+    paddingRight: 12,
+    borderRadius: CHIP_H / 2,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(34, 28, 12, 0.92)',
+    gap: 6,
+    backgroundColor: '#241E0C',
     borderWidth: 1,
-    borderColor: 'rgba(236, 203, 91, 0.5)',
+    borderColor: 'rgba(236, 203, 91, 0.6)',
   },
   meetChipText: { fontSize: 10.5, fontWeight: '700', letterSpacing: 0.5, color: GOLD },
   meetChipDays: { fontSize: 10.5, fontWeight: '700', letterSpacing: 0.5, color: '#F5DE8C' },

@@ -72,7 +72,11 @@ export class StopsLayout {
     for (const st of this.state.values()) st.alpha = st.target;
   }
 
-  update(f: number): StopFrame[] {
+  /**
+   * `labelCeiling` (scene units, optional): labels fade out as their bottom edge nears this row, so they never run
+   * into the docked card (or the meet chip standing just above it). Unset = no limit (shot mode has no card).
+   */
+  update(f: number, labelCeiling = Infinity): StopFrame[] {
     const { geo } = this;
     const { model } = geo;
     const pinMode = model.label.mode === 'pin';
@@ -162,6 +166,7 @@ export class StopsLayout {
         const tlen = Math.max(0, (gap - 8) / ls);
         tick = tlen > 14 ? tlen : 0;
       }
+      const clear = labelCeiling === Infinity ? 1 : clamp((labelCeiling - (top + hpx)) / 12, 0, 1);
       out.push({
         i,
         q,
@@ -174,7 +179,7 @@ export class StopsLayout {
           left: left ? edge - LABEL_BOX_W : edge,
           top,
           scale: ls,
-          opacity: st.alpha * pe,
+          opacity: st.alpha * pe * clear,
           tick,
         },
       });
