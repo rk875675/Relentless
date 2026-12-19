@@ -124,7 +124,7 @@ export function build() {
     const top = -2.6 * k, bot = -1.15 * k, w = 2.3 * k;
     const bx = 2.2, by = bot + (0 - bot) * 0.35;
     const inner = [
-      `<ellipse cx="0" cy="0" rx="${r1(0.9 * k)}" ry="${r1(0.3 * k)}" fill="#0F1A15" fill-opacity="0.6"/>`,
+      `<ellipse cx="0" cy="0" rx="1.8" ry="0.54" fill="#0F1A15" fill-opacity="0.3"/>`,
       `<rect x="-0.6" y="${r1(bot)}" width="1.2" height="${r1(-bot)}" fill="#6A7080"/>`,
       `<rect x="${r1(-w / 2)}" y="${r1(top)}" width="${r1(w)}" height="${r1(bot - top)}" rx="1.2" fill="#121316" stroke="#4A4F5A" stroke-width="0.8"/>`,
       `<rect x="-0.4" y="${r1(top + 1)}" width="0.8" height="${r1(bot - top - 2)}" fill="#2A2C32"/>`,

@@ -39,8 +39,6 @@ export function build() {
   /* ---- sprites (canonical drawings, as in build-travel.mjs) */
   const sprites = [];
   const addSprite = (inner, bbox, pad, core) => { sprites.push(sprite(inner, bbox, pad, core)); return sprites.length - 1; };
-  const lampGrad = `<defs><radialGradient id="lg"><stop offset="0" stop-color="${C.cream}" stop-opacity="0.18"/><stop offset="0.48" stop-color="${C.cream}" stop-opacity="0.05"/><stop offset="1" stop-color="${C.cream}" stop-opacity="0"/></radialGradient></defs>`;
-  const lamp = 'url(#lg)';
   const t = rng(41);
   function treeInner(h) {                  // same generator and rng order as the original park trees; base at (0,0)
     let d = '';
@@ -89,9 +87,9 @@ export function build() {
     }
     return s;
   })();
-  const sprLamp = addSprite(`${lampGrad}<ellipse cx="0" cy="0" rx="24" ry="9" fill="${lamp}"/><rect x="-0.8" y="-30" width="1.6" height="30" rx="0.8" fill="#3A4552"/><rect x="-2.6" y="-33" width="5.2" height="3.4" rx="1.2" fill="${C.cream}" fill-opacity="0.9"/><circle cx="0" cy="-31.4" r="7" fill="${C.cream}" fill-opacity="0.06"/>`, [-24, -38.4, 24, 9], 1.5, [-3, -34, 3, 0]);
-  const sprBollard = addSprite(`${lampGrad}<ellipse cx="0" cy="0" rx="16" ry="7" fill="${lamp}"/><rect x="-1.8" y="-14" width="3.6" height="14" rx="1" fill="#323B4B"/><rect x="-1.8" y="-14" width="3.6" height="2.4" rx="0.8" fill="${C.cream}" fill-opacity="0.85"/>`, [-16, -14, 16, 7], 1.5, [-1.8, -14, 1.8, 0]);
-  const sprSign = addSprite(`<ellipse cx="0" cy="0" rx="6" ry="2.5" fill="#0E1118" fill-opacity="0.7"/><rect x="-1" y="-45" width="2" height="45" rx="1" fill="#4A5366"/><rect x="-26" y="-62" width="52" height="34" rx="7.5" fill="#232936" stroke="#47536A" stroke-width="1"/>`, [-26.5, -62.5, 26.5, 2.5], 1.5, [-26.5, -62.5, 26.5, 0]);
+  const sprLamp = addSprite(`<ellipse cx="0" cy="0" rx="2.8" ry="0.85" fill="#0E1118" fill-opacity="0.3"/><rect x="-0.8" y="-30" width="1.6" height="30" rx="0.8" fill="#3A4552"/><rect x="-2.6" y="-33" width="5.2" height="3.4" rx="1.2" fill="${C.cream}" fill-opacity="0.9"/><circle cx="0" cy="-31.4" r="7" fill="${C.cream}" fill-opacity="0.06"/>`, [-7, -38.4, 7, 0.85], 1.5, [-3, -34, 3, 0]);
+  const sprBollard = addSprite(`<ellipse cx="0" cy="0" rx="5.4" ry="1.6" fill="#0E1118" fill-opacity="0.3"/><rect x="-1.8" y="-14" width="3.6" height="14" rx="1" fill="#323B4B"/><rect x="-1.8" y="-14" width="3.6" height="2.4" rx="0.8" fill="${C.cream}" fill-opacity="0.85"/>`, [-5.4, -14, 5.4, 1.6], 1.5, [-1.8, -14, 1.8, 0]);
+  const sprSign = addSprite(`<ellipse cx="0" cy="0" rx="3" ry="0.9" fill="#0E1118" fill-opacity="0.3"/><rect x="-1" y="-45" width="2" height="45" rx="1" fill="#4A5366"/><rect x="-26" y="-62" width="52" height="34" rx="7.5" fill="#232936" stroke="#47536A" stroke-width="1"/>`, [-26.5, -62.5, 26.5, 0.9], 1.5, [-26.5, -62.5, 26.5, 0]);
   const sprStation = addSprite(`<ellipse cx="0" cy="0.5" rx="27" ry="3" fill="#0E1118" fill-opacity="0.6"/><rect x="-22" y="-12" width="44" height="12" rx="1" fill="#22385A"/><rect x="-22" y="-12" width="44" height="1.4" fill="${C.blue}" fill-opacity="0.55"/><path d="${cups}" fill="${C.cream}" fill-opacity="0.82"/>`, [-27, -17.6, 27, 3.5], 1.5, [-22, -17.6, 22, 0]);
 
   /* ---- props: (row, k) = where the reference copy stands when the focused day is today's reference row; `ref` = the

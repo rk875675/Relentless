@@ -153,11 +153,11 @@ export function build() {
   {
     const z = 11.8, dx = -(TW / 2 + 1.55), { kk, row, ref: rf } = ref(z, dx);
     const h = 1.08 * kk, bw = 0.82 * kk, bh = 0.42 * kk;
-    const inner = `<ellipse cx="0" cy="0" rx="${r1(0.14 * kk)}" ry="${r1(0.06 * kk)}" fill="#0D1611" fill-opacity="0.7"/>` +
+    const inner = `<ellipse cx="0" cy="0" rx="3" ry="0.9" fill="#0D1611" fill-opacity="0.3"/>` +
       `<rect x="-1" y="${r1(-h + bh * 0.5)}" width="2" height="${r1(h - bh * 0.5)}" rx="1" fill="#4A505A"/>` +
       `<rect x="${r1(-bw / 2)}" y="${r1(-h)}" width="${r1(bw)}" height="${r1(bh)}" rx="${r1(bh * 0.36)}" fill="#22282B" stroke="#41494F" stroke-width="1"/>`;
     props.push({
-      sprite: addSprite(inner, [-bw / 2, -h, bw / 2, 0.06 * kk], 1.5, [-bw / 2, -h, bw / 2, 0]), row, k: rr(dx * 100) / 100, ref: rf, period: 13, endsAtMeet: true,
+      sprite: addSprite(inner, [-bw / 2, -h, bw / 2, 0.9], 1.5, [-bw / 2, -h, bw / 2, 0]), row, k: rr(dx * 100) / 100, ref: rf, period: 13, endsAtMeet: true,
       texts: [{ s: '2 MI', x: 0, y: r1(-h + bh * 0.54), size: r1(bh * 0.48), weight: 800, spacing: 0.5, color: C.text }],
     });
   }
@@ -167,7 +167,7 @@ export function build() {
   const hw = TW / 2 + 0.5;
   const HUE = { blue: C.blue, cream: C.cream, gold: C.goldLight };
   const D = (inner, bbox, pad) => addSprite(inner, bbox, pad);
-  const stakeFlag = hue => D(`<ellipse cx="0" cy="0.6" rx="2.6" ry="0.9" fill="#0D1611" fill-opacity="0.6"/><rect x="-0.45" y="-13" width="0.9" height="13" rx="0.4" fill="#8A8F96"/><path d="M0.45 -12.6h7.2l-2 2.5l2 2.5h-7.2Z" fill="${hue}" fill-opacity="0.95"/>`, [-1, -14, 8, 2], 0.5);
+  const stakeFlag = hue => D(`<ellipse cx="0" cy="0.6" rx="1.35" ry="0.4" fill="#0D1611" fill-opacity="0.3"/><rect x="-0.45" y="-13" width="0.9" height="13" rx="0.4" fill="#8A8F96"/><path d="M0.45 -12.6h7.2l-2 2.5l2 2.5h-7.2Z" fill="${hue}" fill-opacity="0.95"/>`, [-1.35, -14, 8, 1], 0.5);
   const flags = { blue: stakeFlag(C.blue), cream: stakeFlag(C.cream), gold: stakeFlag(C.goldLight) };
   const tentDm = roof => D(`<ellipse cx="0" cy="2" rx="19" ry="3.4" fill="#0A130F" fill-opacity="0.6"/><path d="M-14 -20V0M14 -20V0" stroke="#5A5F66" stroke-width="1.1"/><path d="M-15.5 -20L-4 -29H4L15.5 -20Z" fill="${roof}"/><path d="M0 -29L15.5 -20H5Z" fill="#000" fill-opacity="0.2"/><rect x="-15.5" y="-20" width="31" height="3.4" fill="${roof}"/><rect x="-15.5" y="-16.8" width="31" height="0.9" fill="#000" fill-opacity="0.35"/><rect x="-11" y="-10" width="22" height="10" rx="1" fill="#0F1612" fill-opacity="0.85"/>`, [-19, -30, 19, 5]);
   const tents = [tentDm('#2F5480'), tentDm('#8E8676'), tentDm('#7E6A2E')];
