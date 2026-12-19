@@ -25,7 +25,7 @@ export function getSkia(): SkiaModule | null {
     const rec = mod.Skia.PictureRecorder();
     rec.beginRecording(mod.Skia.XYWHRect(0, 0, 1, 1));
     rec.finishRecordingAsPicture();
-    if (!path || !mod.Canvas || !mod.Picture) throw new Error('Skia incomplete');
+    if (!path || !mod.Canvas || !mod.Picture || !mod.SkiaPictureView) throw new Error('Skia incomplete');
     cached = mod;
   } catch {
     cached = null;

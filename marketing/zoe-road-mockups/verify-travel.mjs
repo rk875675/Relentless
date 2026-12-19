@@ -81,11 +81,11 @@ class Canvas {
   finish() { return { frag: this.frag + '</g>'.repeat(this.open) }; }
 }
 const Skia = {
-  PictureRecorder: () => { const c = new Canvas(); return { beginRecording: () => c, finishRecordingAsPicture: () => c.finish() }; },
+  PictureRecorder: () => { let c = null; return { beginRecording: () => (c = new Canvas()), finishRecordingAsPicture: () => c.finish() }; },
   Paint: () => new Paint(),
   Path: { Make: () => new Path(), MakeFromSVGString: d => new Path(d) },
   SVG: { MakeFromString: svg => ({ svg }) },
-  XYWHRect: (x, y, w, h) => ({ x, y, w, h }),
+  XYWHRect: (x, y, w, h) => ({ x, y, w, h, setXYWH(a, b, c, d) { this.x = a; this.y = b; this.w = c; this.h = d; } }),
   Color: c => c,
   Shader: { MakeRadialGradient: (_c, _r, colors, pos) => ({ id: 'rg' + ++shaderId, stops: colors.map((c, i) => [pos[i], c]) }) },
 };

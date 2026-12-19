@@ -42,6 +42,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import Svg, { Ellipse } from 'react-native-svg';
+import type { SkPicture } from '@shopify/react-native-skia';
 import { colors } from '@/lib/theme';
 import type { ActiveRoad, Course } from '@/lib/road/types';
 import { AddMeetLabel, ANCHORS, CARD_SIDE_INSET, CARD_TOP, GOLD, Pin, RoadScene, SCENES } from '../RoadScene';
@@ -864,7 +865,24 @@ function SkiaTravelRoad({
   if (meetIdx != null) {
     for (let n = 0; n < frames.length; n++) if (frames[n].i === meetIdx) meetFrame = frames[n];
   }
-  const picture = world.draw(f, timeline);
+  const picture = world.draw(f, timeline, k);
+  // Each frame's picture is disposed two commits after it was shown (the native view holds its own reference to the picture
+  // it displays). Left to the garbage collector, which cannot see their native size, they pile up while the road moves.
+  const shownRef = useRef<SkPicture[]>([]);
+  useEffect(() => {
+    const shown = shownRef.current;
+    if (shown[shown.length - 1] !== picture) shown.push(picture);
+    while (shown.length > 3) shown.shift()?.dispose();
+  });
+  useEffect(
+    () => () => {
+      // (the newest may still be on the view until it unmounts: the collector takes that one)
+      const shown = shownRef.current;
+      for (let i = 0; i < shown.length - 1; i++) shown[i].dispose();
+      shownRef.current = [];
+    },
+    [],
+  );
   // labels ease toward their targets; keep frames coming until they have settled (the road may already have stopped)
   useEffect(() => {
     if (!layout.busy) return;
@@ -882,18 +900,16 @@ function SkiaTravelRoad({
   };
 
   // ---- chips
-  const { Canvas, Group, Picture } = S;
+  // The frame goes straight to Skia's native view (no React canvas): a canvas would record each frame into a composite
+  // picture of its own, which keeps the frame alive until the collector gets to it.
+  const { SkiaPictureView } = S;
 
   const stage = (
     <>
       <View style={{ width, height: sceneH, overflow: 'hidden', backgroundColor: colors.background }}>
         <StaticLayer S={S} assets={assets} k={k} width={width} height={sceneH} />
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          <Canvas style={{ width, height: sceneH }}>
-            <Group transform={[{ scale: k }]}>
-              <Picture picture={picture} />
-            </Group>
-          </Canvas>
+          <SkiaPictureView picture={picture} style={{ width, height: sceneH }} />
         </View>
 
         {/* pins and labels: laid out once, moved and scaled (<= 1) per frame; see the note above PinGlyph */}

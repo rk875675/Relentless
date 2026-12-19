@@ -76,7 +76,8 @@ export interface GantryGeom {
 }
 
 export interface World {
-  draw: (f: number, tl: Timeline) => SkPicture;
+  /** The frame's moving art, recorded at `scale` screen points per scene unit (default 1). */
+  draw: (f: number, tl: Timeline, scale?: number) => SkPicture;
   /** Test hook: the gantry's footprint for this frame, or null (no meet / no gantry). Never called by the app. */
   gantry: (f: number, tl: Timeline) => GantryGeom | null;
   /** Where the finish area stands this frame (null when there is no meet). */
@@ -263,6 +264,11 @@ interface Item extends WorldItem {
   cy0: number;
   cx1: number;
   cy1: number;
+  /** local bounds of everything it draws (glow / shadow / text included): the extent of its fade layer */
+  bx0: number;
+  by0: number;
+  bx1: number;
+  by1: number;
 }
 
 export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World {
@@ -271,6 +277,15 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
   const ck = model.centerK;
   const fin = model.finish;
   const bounds = Skia.XYWHRect(0, 0, W, H);
+  // One recorder and two scratch rects serve every frame (a recorded draw keeps its own copy of a rect): nothing native is
+  // allocated per frame but the picture itself, so memory stays flat however long the road is scrolled.
+  const recorder = Skia.PictureRecorder();
+  const rectS = Skia.XYWHRect(0, 0, 1, 1);
+  const layerRect = Skia.XYWHRect(0, 0, 1, 1);
+  const R = (x: number, y: number, w: number, h: number) => {
+    rectS.setXYWH(x, y, w, h);
+    return rectS;
+  };
   const [PROP_END_A, PROP_END_B] = model.meta.propEnd;
   const propHz = PROP_HORIZON_TOP[model.course] ?? HORIZON_TOP;
 
@@ -507,7 +522,7 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
     if (poolN === pool.length) {
       pool.push({
         id: 0, kind: 'prop', q: 0, k: 0, x: 0, y: 0, z: 1, alpha: 1, x0: 0, y0: 0, x1: 0, y1: 0,
-        sp: -1, texts: undefined, num: 0, cx0: 0, cy0: 0, cx1: 0, cy1: 0,
+        sp: -1, texts: undefined, num: 0, cx0: 0, cy0: 0, cx1: 0, cy1: 0, bx0: 0, by0: 0, bx1: 0, by1: 0,
       });
     }
     return pool[poolN++];
@@ -562,6 +577,10 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
       it.cy0 = core[1];
       it.cx1 = core[2];
       it.cy1 = core[3];
+      it.bx0 = spr.x;
+      it.by0 = spr.y;
+      it.bx1 = spr.x + spr.w;
+      it.by1 = spr.y + spr.h;
     }
   }
 
@@ -617,6 +636,10 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
         it.cy0 = o.cy0;
         it.cx1 = o.cx1;
         it.cy1 = o.cy1;
+        it.bx0 = o.bx0;
+        it.by0 = o.by0;
+        it.bx1 = o.bx1;
+        it.by1 = o.by1;
       }
     }
     if (meet != null) {
@@ -648,9 +671,11 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
   const Q_ROW_MIN = qOfRow(ROW_MIN);
   const Q_ROW_MAX = qOfRow(ROW_MAX);
 
-  function draw(f: number, tl: Timeline): SkPicture {
-    const rec = Skia.PictureRecorder();
-    const c = rec.beginRecording(bounds);
+  function draw(f: number, tl: Timeline, scale = 1): SkPicture {
+    bounds.setXYWH(0, 0, W * scale, H * scale);
+    const c = recorder.beginRecording(bounds);
+    c.save();
+    if (scale !== 1) c.scale(scale, scale);
     const meet = tl.meet;
     const today = tl.today;
     const qm = meet != null ? meet - f : 0;
@@ -783,7 +808,7 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
           const w = (4 + jit(j, 3) * 10) * s * 1.6;
           if (p[0] + w < 0 || p[0] > W) continue;
           const h = Math.max(0.8, 1.1 * s);
-          c.drawRect(Skia.XYWHRect(p[0], p[1], w, h), fill(glints.color, glints.alpha * fade));
+          c.drawRect(R(p[0], p[1], w, h), fill(glints.color, glints.alpha * fade));
         }
       }
     }
@@ -808,14 +833,20 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
     if (finishOn && yM != null && fin.gantries) {
       for (let i = 0; i < fin.gantries.length; i++) drawGantry(c, qm, fin.gantries[i], gold);
     }
-    return rec.finishRecordingAsPicture();
+    c.restore();
+    return recorder.finishRecordingAsPicture();
   }
 
   function drawItem(c: SkCanvas, it: Item) {
     const layer = it.alpha < 0.998;
     if (layer) {
       layerPaint.setAlphaf(it.alpha);
-      c.saveLayer(layerPaint);
+      // the fade layer covers just this sprite: an unbounded layer is a full-screen offscreen pass for every fading item
+      const w = (it.bx1 - it.bx0) * it.z;
+      const h = (it.by1 - it.by0) * it.z;
+      const pad = 2 + 0.15 * Math.max(w, h);
+      layerRect.setXYWH(it.x + it.bx0 * it.z - pad, it.y + it.by0 * it.z - pad, w + 2 * pad, h + 2 * pad);
+      c.saveLayer(layerPaint, layerRect);
     } else c.save();
     c.translate(it.x, it.y);
     c.scale(it.z, it.z);
@@ -1074,19 +1105,19 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
       c.scale(1, 0.3);
       c.drawCircle(0, 0, pw * 2.2, fill(FOOT_SHADOW, 0.45));
       c.restore();
-      c.drawRect(Skia.XYWHRect(-pw / 2, -H, pw, H), body);
-      c.drawRect(Skia.XYWHRect(pw * 0.14, -H, pw * 0.36, H), fill('#000000', 0.3));
-      c.drawRect(Skia.XYWHRect(-pw * 0.95, -pw * 0.5, pw * 1.9, pw * 0.5), body);
+      c.drawRect(R(-pw / 2, -H, pw, H), body);
+      c.drawRect(R(pw * 0.14, -H, pw * 0.36, H), fill('#000000', 0.3));
+      c.drawRect(R(-pw * 0.95, -pw * 0.5, pw * 1.9, pw * 0.5), body);
       c.restore();
     }
     // beam: a single box beam, light top flange (gold on the approach), dark face, slim lower flange
     const bx0 = -ov;
     const bw = wx + 2 * ov;
-    c.drawRect(Skia.XYWHRect(bx0, -H, bw, bd), fill(g.face));
-    c.drawRect(Skia.XYWHRect(bx0, -H + bd - fb, bw, fb), body);
-    c.drawRect(Skia.XYWHRect(bx0, -H, bw, ft), fill(g.trim));
-    if (g.gold && gold > 0.02) c.drawRect(Skia.XYWHRect(bx0, -H, bw, ft), fill('#ECCB5B', gold));
-    c.drawRect(Skia.XYWHRect(bx0, -H, bw, bd), stroke(GANTRY_EDGE, 0.9, 0.8));
+    c.drawRect(R(bx0, -H, bw, bd), fill(g.face));
+    c.drawRect(R(bx0, -H + bd - fb, bw, fb), body);
+    c.drawRect(R(bx0, -H, bw, ft), fill(g.trim));
+    if (g.gold && gold > 0.02) c.drawRect(R(bx0, -H, bw, ft), fill('#ECCB5B', gold));
+    c.drawRect(R(bx0, -H, bw, bd), stroke(GANTRY_EDGE, 0.9, 0.8));
     // lettering, centred over the road
     const inner = bd - ft - fb;
     const cy = -H + ft + inner / 2;
@@ -1114,9 +1145,9 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
         const cw = thinWidth(ck2.text, ccap) + ph * 0.7;
         if (ck2.top) {
           const m = Math.max(0.8, ph * 0.08);
-          c.drawRect(Skia.XYWHRect(cx - cw / 2 - m, top - m, cw + 2 * m, ph + m), body);
+          c.drawRect(R(cx - cw / 2 - m, top - m, cw + 2 * m, ph + m), body);
         }
-        c.drawRect(Skia.XYWHRect(cx - cw / 2, top, cw, ph), fill(ck2.fill));
+        c.drawRect(R(cx - cw / 2, top, cw, ph), fill(ck2.fill));
         drawFinishText(c, ck2.text, cx, top + ph / 2, ccap / CAP_HEIGHT, ck2.color);
       }
     }
