@@ -737,7 +737,6 @@ function SkiaTravelRoad({
   };
 
   // ---- chips
-  const awayFromToday = Math.abs(f - todayIdx) > 0.45;
   const { Canvas, Group, Picture } = S;
   const focusDone = road.days[focusIdx]?.status === 'today_done' || road.days[focusIdx]?.status === 'done';
   const ringX = geo.cx(geo.Y(0));
@@ -823,19 +822,8 @@ function SkiaTravelRoad({
   }
 
   // Road Home: fills the fixed screen area; one pan responder over all of it (road, cards, empty space)
-  const backChip = awayFromToday ? (
-    <Pressable
-      onPress={() => travelTo(todayIdx)}
-      accessibilityRole="button"
-      accessibilityLabel="Back to today"
-      style={[styles.backChip, { top: topInset + 10 }]}
-    >
-      <Text style={styles.backArrow}>{f > todayIdx ? '↑' : '↓'}</Text>
-      <Text style={styles.backText}>Back to today</Text>
-    </Pressable>
-  ) : null;
   return (
-    <FillArea rootRef={rootRef} panHandlers={pan.panHandlers} topRef={stageTopRef} onSize={onAreaSize} onStageTop={setStageTop} overlay={backChip}>
+    <FillArea rootRef={rootRef} panHandlers={pan.panHandlers} topRef={stageTopRef} onSize={onAreaSize} onStageTop={setStageTop}>
       {stage}
     </FillArea>
   );
@@ -873,22 +861,6 @@ const styles = StyleSheet.create({
   titleStrong: { fontWeight: '700', color: colors.textPrimary },
   titleFaint: { color: '#D2D2DA' },
   textRight: { textAlign: 'right' },
-  backChip: {
-    position: 'absolute',
-    right: 18,
-    height: 28,
-    paddingLeft: 10,
-    paddingRight: 12,
-    borderRadius: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(37, 37, 38, 0.94)',
-    borderWidth: 1,
-    borderColor: 'rgba(155, 130, 212, 0.55)',
-  },
-  backArrow: { fontSize: 14, lineHeight: 16, fontWeight: '700', color: colors.accentLight },
-  backText: { fontSize: 12, fontWeight: '700', color: colors.textPrimary },
   meetChipRow: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   meetChip: {
     height: CHIP_H,

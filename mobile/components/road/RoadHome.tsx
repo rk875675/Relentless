@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  Animated,
-  Easing,
   Pressable,
   StyleSheet,
   Text,
@@ -42,9 +40,6 @@ const ROAD_AREA_GAP = 8;
 /** R Score badge: ~10 pt below the week strip, 12 pt from the right edge. */
 const BADGE_BELOW_STRIP = 10;
 const BADGE_RIGHT = 12;
-/** The travel road's "Back to today" chip sits at the same top-right spot (top 10, height 28); the badge steps below it. */
-const BACK_CHIP_CLEARANCE = 10 + 28 + 8;
-
 function RoadHomeSkeleton() {
   return (
     <View style={styles.screen}>
@@ -143,15 +138,6 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   const focusDay = road.days[focusIdx] ?? road.today;
   const focusIsToday = focusIdx === todayIdx;
   const [cardH, setCardH] = useState(0);
-  const badgeShift = useRef(new Animated.Value(focusIsToday ? 0 : BACK_CHIP_CLEARANCE)).current;
-  useEffect(() => {
-    Animated.timing(badgeShift, {
-      toValue: focusIsToday ? 0 : BACK_CHIP_CLEARANCE,
-      duration: 220,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
-  }, [focusIsToday, badgeShift]);
   const stripWeek = useMemo(() => weekFor(road, focusDay.date), [road, focusDay.date]);
   const selectDate = useCallback(
     (date: string) => {
@@ -198,7 +184,11 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   return (
     <View style={styles.screen}>
       <View style={styles.top}>
-        <RoadHeader road={road} />
+        <RoadHeader
+          road={road}
+          showBackToToday={!focusIsToday}
+          onBackToToday={() => travelRef.current?.travelTo(todayIdx)}
+        />
         {isTester ? (
           // Tester-only reset: hold the RELENTLESS wordmark for ~1 s (RoadHeader is untouched; this sits over the wordmark).
           <Pressable
@@ -234,18 +224,15 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
           </View>
         </TravelRoad>
         {road.r_score ? (
-          <Animated.View
+          <View
             pointerEvents="box-none"
             style={[
               styles.badge,
-              {
-                top: BADGE_BELOW_STRIP - ROAD_AREA_GAP + (banner ? BANNER_H + BANNER_GAP : 0),
-                transform: [{ translateY: badgeShift }],
-              },
+              { top: BADGE_BELOW_STRIP - ROAD_AREA_GAP + (banner ? BANNER_H + BANNER_GAP : 0) },
             ]}
           >
             <RScoreBadge value={road.r_score.value} />
-          </Animated.View>
+          </View>
         ) : null}
         {banner ? (
           <TouchableOpacity
