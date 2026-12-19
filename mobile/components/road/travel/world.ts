@@ -5,7 +5,7 @@
 import type { SkCanvas, SkPaint, SkPath, SkPicture } from '@shopify/react-native-skia';
 import type { SkiaModule } from './skiaModule';
 import { CAP_HEIGHT, GLYPHS } from './glyphs';
-import type { Geometry } from './geometry';
+import { createGeometry, type Geometry } from './geometry';
 import type { TravelModel, TravelProp, TravelText } from './types';
 
 export interface Timeline {
@@ -36,6 +36,10 @@ export interface World {
 
 const W = 393;
 const H = 574;
+/** The travelled strip runs between these centre-line rows (far end under the fog .. past the near edge), sampled every STRIP_STEP rows. */
+const STRIP_TOP = 22;
+const STRIP_BOTTOM = 620;
+const STRIP_STEP = 4;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const jit = (n: number, a: number) => {
   const x = Math.sin(n * 12.9898 + a * 78.233) * 43758.5453;
@@ -75,13 +79,77 @@ export function createAssets(S: SkiaModule, model: TravelModel): Assets {
   const bg = svgPicture(S, model.bgSvg, model.width, model.height);
   const road = model.roadSvg ? svgPicture(S, model.roadSvg, model.width, model.height) : null;
   const sprites = model.sprites.map((s) => svgPicture(S, s.svg, s.w, s.h, s.x, s.y));
-  const fog = svgPicture(
-    S,
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} 24" width="${W}" height="24"><defs><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A1A1B"/><stop offset="1" stop-color="#1A1A1B" stop-opacity="0"/></linearGradient></defs><rect width="${W}" height="24" fill="url(#f)"/></svg>`,
-    W,
-    24,
-  );
+  const fog = svgPicture(S, fogSvg(model), W, FOG_H);
   return { bg, road, sprites, fog };
+}
+
+/**
+ * Horizon fog, drawn once per frame over everything that moves and over the static art. Three parts, all one SVG:
+ *   - a light haze over the whole width (distant scenery greys toward the horizon colour),
+ *   - a fog column along the road itself (road edges + a feathered margin): opaque at the road's far end, easing out to
+ *     nothing, so the road, its paint, the travelled strip and the props dissolve into the distance instead of being cut off,
+ *   - the app-background fade at the very top of the scene.
+ */
+const FOG_H = 134;
+const FOG_COLOR: Record<string, string> = { marathon: '#1E2635', track: '#191C22', xc: '#1C2823' };
+/** Lateral extent of the road corridor (the course's own k unit) that the fog column covers. */
+const FOG_K: Record<string, [number, number]> = { marathon: [-1.3, 1.3], track: [-0.4, 6.4], xc: [-1.7, 1.7] };
+/** [row, opacity] of the column: opaque through the road's far end, then a smooth ease-out. */
+const COLUMN_STOPS: [number, number][] = [
+  [0, 1],
+  [34, 1],
+  [48, 0.9],
+  [62, 0.74],
+  [76, 0.56],
+  [90, 0.38],
+  [104, 0.22],
+  [118, 0.09],
+  [FOG_H, 0],
+];
+const HAZE_STOPS: [number, number][] = [
+  [0, 0.5],
+  [30, 0.42],
+  [60, 0.24],
+  [90, 0.09],
+  [FOG_H, 0],
+];
+/** Feather of the column's sides: (margin px beyond the road edge, group opacity); stacked, they compose to 25/50/75/100%. */
+const FEATHER: [number, number][] = [
+  [24, 0.25],
+  [16, 1 / 3],
+  [8, 0.5],
+  [0, 1],
+];
+function fogSvg(model: TravelModel): string {
+  const geo = createGeometry(model);
+  const course = model.course;
+  const c = FOG_COLOR[course] ?? FOG_COLOR.marathon;
+  const [k0, k1] = FOG_K[course] ?? FOG_K.marathon;
+  const grad = (id: string, stops: [number, number][]) =>
+    `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${FOG_H}">${stops
+      .map(([y, a]) => `<stop offset="${(y / FOG_H).toFixed(4)}" stop-color="${c}" stop-opacity="${a}"/>`)
+      .join('')}</linearGradient>`;
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const column = (m: number) => {
+    const left: number[][] = [];
+    const right: number[][] = [];
+    for (let y = model.rows.y0; y <= model.rows.y0 + 150; y += 3) {
+      left.push(geo.pt(y, k0).slice());
+      right.push(geo.pt(y, k1).slice());
+    }
+    // straight up from the first (farthest) row to the top of the scene
+    const l0 = left[0];
+    const r0 = right[0];
+    const pts = [[l0[0] - m, -4], ...left.map((p) => [p[0] - m, p[1]]), ...right.reverse().map((p) => [p[0] + m, p[1]]), [r0[0] + m, -4]];
+    return `M${pts.map((p) => `${r1(p[0])} ${r1(p[1])}`).join('L')}Z`;
+  };
+  const layers = FEATHER.map(([m, o]) => `<path d="${column(m)}" fill="url(#fc)" opacity="${r1(o * 100) / 100}"/>`).join('');
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${FOG_H}" width="${W}" height="${FOG_H}"><defs>` +
+    `${grad('fh', HAZE_STOPS)}${grad('fc', COLUMN_STOPS)}` +
+    `<linearGradient id="ft" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A1A1B"/><stop offset="1" stop-color="#1A1A1B" stop-opacity="0"/></linearGradient>` +
+    `</defs><rect width="${W}" height="${FOG_H}" fill="url(#fh)"/>${layers}<rect width="${W}" height="24" fill="url(#ft)"/></svg>`
+  );
 }
 
 interface PropRt {
@@ -103,6 +171,7 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
   const { Skia } = S;
   const TW = model.meta.twin;
   const ck = model.centerK;
+  const qk = geo.qk;
   const bounds = Skia.XYWHRect(0, 0, W, H);
 
   const paints = new Map<string, SkPaint>();
@@ -194,7 +263,7 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
   const finishRow = (f: number, tl: Timeline): number | null => {
     if (tl.meet == null) return null;
     const qm = tl.meet - f;
-    if (qm > 5.6) return null;
+    if (qm > 5.6 * qk) return null;
     return Y(qm);
   };
 
@@ -222,22 +291,27 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
       above = polyPath([[-60, -60], [460, -60], [460, yr], [-60, yl]]);
     }
 
-    // ---- the purple strip already travelled (today away from the viewer)
+    // ---- the purple strip already travelled: today's pin back to the road's far end. Sampled every STRIP_STEP rows of the
+    // road itself (the same rails the lane / paint use), never between pins, so it follows every bend with perspective width.
+    // The far end is covered by the horizon fog (assets.fog), the near end stops at today's pin tip (under the pin's shadow).
     if (model.progress) {
       const pr = model.progress;
-      const qT = today - f;
-      if (qT > -5.6) {
-        const left: number[][] = [];
-        const right: number[][] = [];
-        const start = Math.min(qT, 5.4);
-        const steps = 12;
-        for (let i = 0; i <= steps; i++) {
-          const q = start + ((-5.6 - start) * i) / steps;
-          const y = Y(q);
-          left.push(pt(y, pr.k0).slice());
-          right.push(pt(y, pr.k1).slice());
+      const yT = Y(today - f);
+      if (yT > STRIP_TOP + STRIP_STEP) {
+        const yNear = Math.min(yT, STRIP_BOTTOM);
+        const n = Math.max(2, Math.ceil((yNear - STRIP_TOP) / STRIP_STEP));
+        const strip = Skia.Path.Make();
+        for (let i = 0; i <= n; i++) {
+          const p = pt(yNear - ((yNear - STRIP_TOP) * i) / n, pr.k0, tmpA);
+          if (i === 0) strip.moveTo(p[0], p[1]);
+          else strip.lineTo(p[0], p[1]);
         }
-        c.drawPath(polyPath(left.concat(right.reverse())), fillPaint(pr.color, pr.alpha));
+        for (let i = n; i >= 0; i--) {
+          const p = pt(yNear - ((yNear - STRIP_TOP) * i) / n, pr.k1, tmpB);
+          strip.lineTo(p[0], p[1]);
+        }
+        strip.close();
+        c.drawPath(strip, fillPaint(pr.color, pr.alpha));
       }
     }
 
@@ -249,8 +323,8 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
     for (const mk of model.marks) {
       const P = mk.period;
       const sh = mk.shift ?? 0;
-      const j0 = Math.floor((f - 5.2 - sh) / P);
-      const j1 = Math.ceil((f + 5.4 - sh) / P);
+      const j0 = Math.floor((f - 5.2 * qk - sh) / P);
+      const j1 = Math.ceil((f + 5.4 * qk - sh) / P);
       const ahead = Skia.Path.Make();
       const behind = Skia.Path.Make();
       let any = false;

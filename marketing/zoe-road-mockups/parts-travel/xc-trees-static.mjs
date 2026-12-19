@@ -38,7 +38,9 @@ export function objects(ctx) {
     }
     return `<path d="${d}" fill="${fill}"/>`;
   } });
-  canopy(48, -15, -2.2, 1.6, '#163028');
+  // (was -15..-2.2: the canopy's right half hung over the far end of the trail and cut it off with a flat green edge;
+  // it now stays well left of the trail, which fades out into the horizon fog instead)
+  canopy(48, -15, -5.4, 1.6, '#163028');
 
   const hardwood = (x, z, tall, far, autumn) => objs.push({ z, draw: () => {
     const [px, py, dep] = pt(x, z);

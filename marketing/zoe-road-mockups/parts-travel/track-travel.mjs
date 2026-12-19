@@ -5,7 +5,7 @@
 // The camera is fixed; the travel animation slides the moving art along lane 3 using the same day -> row mapping as the marathon.
 import * as u from '../parts/util.mjs';
 import * as FlipTrackArena from '../parts-flip/track-arena-flip.mjs';
-import { ROWS, rowY, MAP, makeRail, r1 as rr } from './common.mjs';
+import { ROWS, rowY, MAP, makeRail, retime, r1 as rr } from './common.mjs';
 import { minify, svgDoc, lint, sprite } from './svg-min.mjs';
 
 const { TOP, r1, poly, clamp, C } = u;
@@ -176,7 +176,7 @@ export function build() {
     under: finSprites.under, over: finSprites.over,
   };
 
-  return {
+  return retime({
     course: 'track', width: 393, height: 574,
     bgSvg, roadSvg: '', endsAtFinish: false,
     rows: ROWS, scale, centerK, rails,
@@ -186,5 +186,5 @@ export function build() {
     progress: { k0: 2, k1: 3, color: C.accent, alpha: 0.24 },
     sprites, props, glints: null, finish,
     meta: { twin: 5.4, endMarkPad: 0.35, endPropPad: 0.25 },
-  };
+  });
 }

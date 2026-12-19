@@ -153,6 +153,91 @@ if (args.includes('--shot')) {
   process.exit(0);
 }
 
+// --fix: the review set (focus = today, +3, +8, the meet day, and a road without a meet) -> png-travel/fix-{course}-{n}.png,
+// with realistic label sizes (the same box formula as dayVisuals.ts) and a label/pin collision report.
+if (args.includes('--fix')) {
+  const FT = Number(opt('--today') ?? 10), FM = Number(opt('--meet') ?? 32);
+  const TITLES = ['Remembering Your Why', 'Building Your Pre-Race Routine', 'Cue Words', 'Set Your Week', 'Key Workout Plan', 'Reframe Practice', 'End of Week Reflection', 'Night Before Race Check-in', 'Breathing Reset', 'Free day'];
+  const wrap = t => { if (t.length <= 15) return [t]; const sp = []; for (let i = 0; i < t.length; i++) if (t[i] === ' ') sp.push(i); let b = sp[0]; for (const i of sp) if (Math.abs(i - t.length / 2) < Math.abs(b - t.length / 2)) b = i; return [t.slice(0, b), t.slice(b + 1)]; };
+  const mkSpecs = (count, meet, sides) => Array.from({ length: count }, (_, i) => {
+    const isMeet = i === meet, title = isMeet ? 'Riverfront Marathon' : TITLES[i % TITLES.length];
+    const lines = wrap(title), eb = isMeet ? 'RACE · JAN 31 14d' : i === FT ? 'TODAY · 3 MIN' : i < FT ? 'Mindset · 3 min' : 'WEDNESDAY · 3 MIN';
+    const w = Math.min(150, Math.max((eb.length + 1) * 6.9, ...lines.map(l => l.length * 7.4)) + (i < FT ? 14 : 0));
+    return { i, pref: sides === 'alt' ? (i % 2 ? 'L' : 'R') : isMeet ? 'L' : 'R', w, h: 16 + lines.length * 17, lines, eb, title };
+  });
+  const rectsOf = (frames, specs) => {
+    const L = [], P = [];
+    for (const fr of frames) {
+      if (fr.pe > 0.3) { const pw = 40 * fr.s, ph = 52 * fr.s; P.push({ i: fr.i, x0: fr.x - pw / 2, x1: fr.x + pw / 2, y0: fr.y - ph, y1: fr.y }); }
+      const l = fr.label, sp = specs.get(fr.i);
+      if (l && sp && l.opacity > 0.3) { const w = sp.w * l.scale, h = sp.h * l.scale, x0 = l.side === 'L' ? l.left + 150 - w : l.left; L.push({ i: fr.i, x0, x1: x0 + w, y0: l.top, y1: l.top + h }); }
+    }
+    return { L, P };
+  };
+  const hit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+  for (const course of (courses.length ? courses : ['marathon', 'track', 'xc'])) {
+    const model = R(`./models/${course}`).default;
+    const geo = createGeometry(model);
+    const world = createWorld(S, geo, createAssets(S, model));
+    // every focus position (quarter days), with and without a meet: labels never overlap each other or any pin
+    for (const meet of [FM, null]) {
+      const count = (meet ?? 39) + 1, specArr = mkSpecs(count, meet, model.label.sides);
+      let n = 0, bad = 0;
+      for (let f = 0; f <= count - 1; f += 0.25) {
+        const layout = new StopsLayout(geo, specArr, count, meet != null);
+        layout.settle(f);
+        const { L, P } = rectsOf(layout.update(f), layout.specs);
+        n++;
+        let b = 0;
+        for (let a = 0; a < L.length; a++) {
+          for (let c2 = a + 1; c2 < L.length; c2++) if (hit(L[a], L[c2])) b++;
+          for (const p of P) if (hit(L[a], p)) b++;
+        }
+        if (b) { bad++; console.log(`  ! ${course} meet=${meet} focus ${f}: ${b} collision(s)`); }
+      }
+      console.log(`sweep ${course} meet=${meet}: ${n} focus positions, ${bad} with collisions`);
+    }
+    const scenarios = [['0', FT, FM], ['3', FT + 3, FM], ['8', FT + 8, FM], ['meet', FM, FM], ['nomeet', FT + 3, null], ['past', FT - 4, FM]];
+    for (const [name, f, meet] of scenarios) {
+      const count = (meet ?? 39) + 1;
+      const specArr = mkSpecs(count, meet, model.label.sides);
+      const layout = new StopsLayout(geo, specArr, count, meet != null);
+      layout.settle(f);
+      const pic = world.draw(f, { today: FT, meet });
+      const frames = layout.update(f);
+      const { L, P } = rectsOf(frames, layout.specs);
+      let bad = 0;
+      for (let a = 0; a < L.length; a++) {
+        for (let b = a + 1; b < L.length; b++) if (hit(L[a], L[b])) { bad++; console.log(`  ! labels ${L[a].i}/${L[b].i} overlap`); }
+        for (const p of P) if (hit(L[a], p)) { bad++; console.log(`  ! label ${L[a].i} over pin ${p.i}`); }
+      }
+      const pins = frames.map(fr => {
+        const cx = fr.x, cy = fr.y - 24 * fr.s * 1.3;
+        const col = fr.i === meet ? '#ECCB5B' : fr.i <= FT ? '#7059B8' : '#6B6B73';
+        let s = `<g opacity="${fr.pe}"><ellipse cx="${fr.x}" cy="${fr.y}" rx="${14 * fr.s * 1.3}" ry="${7 * fr.s * 1.3}" fill="#111114"/><path d="M${cx} ${fr.y}L${cx - 20 * fr.s * 1.3} ${cy}A${20 * fr.s * 1.3} ${20 * fr.s * 1.3} 0 1 1 ${cx + 20 * fr.s * 1.3} ${cy}Z" fill="${col}" stroke="#222" stroke-width="1"/><text x="${cx}" y="${cy + 4}" font-size="${12 * fr.s * 1.3}" fill="#fff" text-anchor="middle" font-family="sans-serif">${fr.i - FT}</text></g>`;
+        const l = fr.label, sp = layout.specs.get(fr.i);
+        if (l && sp && l.opacity > 0.02) {
+          const right = l.side === 'L', x = right ? l.left + 150 : l.left, anc = right ? 'end' : 'start';
+          s += `<g opacity="${l.opacity}" transform="translate(${x} ${l.top}) scale(${l.scale})"><rect x="${right ? -sp.w : 0}" y="0" width="${sp.w}" height="${sp.h}" fill="none" stroke="#ffffff30"/><text x="0" y="11" font-family="Segoe UI,sans-serif" font-size="10.5" font-weight="700" fill="#9B82D4" text-anchor="${anc}">${sp.eb}</text>${sp.lines.map((t, n) => `<text x="0" y="${27 + n * 17}" font-family="Segoe UI,sans-serif" font-size="14" font-weight="600" fill="#ECECF2" text-anchor="${anc}">${t}</text>`).join('')}</g>`;
+          if (l.tick) s += `<line x1="${right ? l.left + 158 : l.left - 8}" y1="${l.top + 14 * l.scale}" x2="${right ? l.left + 158 + l.tick * l.scale : l.left - 8 - l.tick * l.scale}" y2="${l.top + 14 * l.scale}" stroke="#9B82D4" stroke-opacity=".6"/>`;
+        }
+        return s;
+      }).join('');
+      const ring = `<ellipse cx="${geo.cx(geo.Y(0))}" cy="${geo.Y(0)}" rx="30" ry="15" fill="#7059B833" stroke="#9B82D4" stroke-opacity=".7"/>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="393" height="574" viewBox="0 0 393 574"><rect width="393" height="574" fill="#1A1A1B"/>${nested(model.bgSvg)}${model.roadSvg ? nested(model.roadSvg) : ''}${pic.frag}${ring}${pins}<rect y="393" width="393" height="181" fill="#252526" fill-opacity=".92"/></svg>`;
+      const html = path.join(DIR, `.fix-${process.pid}.html`);
+      fs.writeFileSync(html, `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#1A1A1B}svg{display:block}</style>${svg}`);
+      const prof = path.join(tmp, `profile-${process.pid}`);
+      const out = path.join(outDir, `fix-${course}-${name}.png`);
+      try {
+        execFileSync(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', `--user-data-dir=${prof}`, '--force-device-scale-factor=2', '--window-size=393,574', '--virtual-time-budget=3000', `--screenshot=${out}`, pathToFileURL(html).href], { stdio: 'ignore', timeout: 60000 });
+      } finally { fs.rmSync(html, { force: true }); fs.rmSync(prof, { recursive: true, force: true }); }
+      console.log(`${course} ${name} (focus ${f}, meet ${meet}): ${L.length} labels, ${bad} collisions -> ${out}`);
+    }
+  }
+  process.exit(0);
+}
+
 for (const course of (courses.length ? courses : ['marathon', 'track', 'xc'])) {
   const model = R(`./models/${course}`).default;
   const geo = createGeometry(model);

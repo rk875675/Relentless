@@ -56,15 +56,24 @@ export interface Geometry {
   pt: (y: number, k: number, out?: number[]) => number[];
   /** left-most / right-most x that labels must stay clear of, over scene rows [top, bottom] (road mode) */
   span: (top: number, bottom: number) => [number, number];
+  /**
+   * Day-axis scale of this model's time map relative to the prototype's +-6 days (0.8 when days are spaced 25% wider).
+   * Prototype day thresholds ("hide labels beyond 2.2 days", "the road ends 5.6 days back") are row-based, so they are
+   * multiplied by this to stay on the same rows.
+   */
+  qk: number;
 }
 
 export function createGeometry(model: TravelModel): Geometry {
   const { rows, rails } = model;
   const Y = pchip(model.map.qs, model.map.y);
   const Wq = pchip(model.map.qs, model.map.w);
+  const qLo = model.map.qs[0] - 1;
+  const qHi = model.map.qs[model.map.qs.length - 1] + 1;
+  const qk = model.map.qs[model.map.qs.length - 1] / 6;
   const Yinv = (y: number) => {
-    let a = -6;
-    let b = 6;
+    let a = qLo;
+    let b = qHi;
     for (let i = 0; i < 40; i++) {
       const m = (a + b) / 2;
       if (Y(m) < y) a = m;
@@ -129,5 +138,5 @@ export function createGeometry(model: TravelModel): Geometry {
     return [l, h];
   };
 
-  return { model, Y, Wq, Yinv, sc, cx, pt, span };
+  return { model, Y, Wq, Yinv, sc, cx, pt, span, qk };
 }

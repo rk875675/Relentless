@@ -78,20 +78,21 @@ export class StopsLayout {
     const pinMode = model.label.mode === 'pin';
     const out: StopFrame[] = [];
     this.busy = false;
-    const i0 = Math.max(0, Math.ceil(f - 5.6));
-    const i1 = Math.min(this.count - 1, Math.floor(f + 5.5));
+    const qk = geo.qk; // prototype day thresholds (row based) scaled to this road's day spacing
+    const i0 = Math.max(0, Math.ceil(f - 5.6 * qk));
+    const i1 = Math.min(this.count - 1, Math.floor(f + 5.5 * qk));
     for (let i = i0; i <= i1; i++) {
       const spec = this.specs.get(i);
       if (!spec) continue;
       const q = i - f;
-      if (q < -5.6 || q > 5.5) continue;
+      if (q < -5.6 * qk || q > 5.5 * qk) continue;
       const y = geo.Y(q);
       const x = geo.cx(y);
       const wq = geo.Wq(q);
       const s = (40 * wq) / 52;
-      let pe = q >= -1 ? 1 : Math.max(0, 1 - (-1 - q) / 3.4);
+      let pe = q >= -qk ? 1 : Math.max(0, 1 - (-qk - q) / (3.4 * qk));
       // without a meet the "+ Add a meet" marker owns the near end of the road: pins hand over to it
-      if (!this.hasMeet && q > 2.4) pe *= clamp((3.0 - q) / 0.6, 0, 1);
+      if (!this.hasMeet && q > 2.4 * qk) pe *= clamp((3.0 * qk - q) / (0.6 * qk), 0, 1);
 
       let st = this.state.get(i);
       if (!st) {
@@ -134,8 +135,8 @@ export class StopsLayout {
         st.target = st.alpha = a * a * (3 - 2 * a);
       } else {
         const near = Math.abs(q) < 0.5; // the docked card carries the focused day
-        let target = near ? 0 : q < -1.4 ? clamp((q + 2.6) / 1.2, 0, 1) : 1;
-        if (q > 2.2) target = clamp((2.9 - q) / 0.7, 0, 1); // labels would run under the card
+        let target = near ? 0 : q < -1.4 * qk ? clamp((q + 2.6 * qk) / (1.2 * qk), 0, 1) : 1;
+        if (q > 2.2 * qk) target = clamp((2.9 * qk - q) / (0.7 * qk), 0, 1); // labels would run under the card
         if (want !== st.side) {
           st.flip = want;
           target = 0;
@@ -187,7 +188,7 @@ export function hitStop(frames: StopFrame[], specs: Map<number, StopSpec>, px: n
   let best: number | null = null;
   let bestD = Infinity;
   for (const fr of frames) {
-    if (fr.pe < 0.3 || fr.q > 4.2) continue;
+    if (fr.pe < 0.3 || fr.y > 466) continue; // no taps on the pins down under the docked card
     const pw = 52 * fr.s;
     const ph = 65 * fr.s;
     const pad = 8;

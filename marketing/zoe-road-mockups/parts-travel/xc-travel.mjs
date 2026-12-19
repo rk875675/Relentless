@@ -7,7 +7,7 @@ import * as u from '../parts/util.mjs';
 import * as XcTerrain from '../parts/xc-terrain.mjs';
 import * as FlipXcTrail from '../parts-flip/xc-trail-flip.mjs';
 import * as XcTreesStatic from './xc-trees-static.mjs';
-import { ROWS, rowY, MAP, makeRail, r1 as rr } from './common.mjs';
+import { ROWS, rowY, MAP, makeRail, retime, r1 as rr } from './common.mjs';
 import { minify, svgDoc, lint, sprite } from './svg-min.mjs';
 
 const { r1, C } = u;
@@ -151,7 +151,7 @@ export function build() {
   };
   void zMeet; void zBand0; void zBand1;
 
-  return {
+  return retime({
     course: 'xc', width: 393, height: 574,
     bgSvg, roadSvg: '', endsAtFinish: false,
     rows: ROWS, scale, centerK: 0, rails,
@@ -161,5 +161,5 @@ export function build() {
     progress: { k0: -0.09, k1: 0.09, color: C.accent, alpha: 1 },
     sprites, props, glints: null, finish,
     meta: { twin: 5.4, endMarkPad: 0.35, endPropPad: 0.25 },
-  };
+  });
 }

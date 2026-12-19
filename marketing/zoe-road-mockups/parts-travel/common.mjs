@@ -4,12 +4,31 @@ export const ROWS = { y0: 20, step: 2, n: 301 };          // centre-line scene r
 export const rowY = i => ROWS.y0 + i * ROWS.step;
 export const r1 = v => Math.round(v * 10) / 10;
 
-/** Day offset (days ahead of the focused day) -> centre-line row, and pin width factor. Same numbers as parts-travel/runtime.js. */
+/**
+ * How much farther apart consecutive days sit on the road than in the approved prototype (owner: "a bit more space").
+ * Day q lands where the prototype's day q * STRETCH was, so every row/pin-size relationship of the approved art is kept and
+ * the road simply carries 1 / STRETCH as many days per screen. Anything measured in days (paint periods, prop periods, the
+ * time windows) is divided by STRETCH by `retime` below so the road paint and props keep their original look.
+ */
+export const STRETCH = 1.25;
+
+/** Day offset (days ahead of the focused day) -> centre-line row, and pin width factor. Prototype numbers (parts-travel/runtime.js), time axis stretched. */
 export const MAP = {
-  qs: [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6],
+  qs: [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6].map(q => Math.round(q / STRETCH * 1e4) / 1e4),
   y: [29, 30, 33, 38, 52, 86, 162, 238, 308, 378, 448, 518, 588],
   w: [0.1, 0.14, 0.2, 0.3, 0.45, 0.65, 1, 1.035, 1.09, 1.15, 1.2, 1.25, 1.3],
 };
+
+const t4 = v => Math.round(v * 1e4) / 1e4;
+/** Convert a model's prototype-time numbers (days) to the stretched time axis. Call on the model object a build() returns. */
+export function retime(m) {
+  const k = 1 / STRETCH;
+  for (const mk of m.marks) { mk.period = t4(mk.period * k); mk.len = t4(mk.len * k); if (mk.shift != null) mk.shift = t4(mk.shift * k); }
+  for (const p of m.props) { p.period = t4(p.period * k); if (p.shift != null) p.shift = t4(p.shift * k); }
+  if (m.glints) { m.glints.period = t4(m.glints.period * k); m.glints.shiftStep = t4(m.glints.shiftStep * k); }
+  m.meta = { twin: t4(m.meta.twin * k), endMarkPad: t4(m.meta.endMarkPad * k), endPropPad: t4(m.meta.endPropPad * k) };
+  return m;
+}
 
 /** Sample one rail: fn(row) -> [x, y]. k = the rail's lateral coordinate (units are per course). */
 export function makeRail(k, fn) {

@@ -5,7 +5,7 @@ import * as u from '../parts/util.mjs';
 import * as MarathonRoad from '../parts/marathon-road.mjs';
 import * as EnvStatic from './env-static.mjs';
 import { makeRoad } from '../parts-flip/road-model.mjs';
-import { ROWS, rowY, MAP, makeRail, r1 as rr, pchip } from './common.mjs';
+import { ROWS, rowY, MAP, makeRail, retime, r1 as rr, pchip } from './common.mjs';
 import { minify, svgDoc, lint, sprite } from './svg-min.mjs';
 
 const { r1, rng, C } = u;
@@ -96,7 +96,7 @@ export function build() {
   });
   props.push({ sprite: sprStation, row: 272, k: -1.5, ref: 1, period: 9, endsAtMeet: true });
 
-  return {
+  return retime({
     course: 'marathon', width: 393, height: 574,
     bgSvg, roadSvg, endsAtFinish: true,
     rows: ROWS, scale, centerK: 0, rails,
@@ -110,5 +110,5 @@ export function build() {
     finish: { k0: -0.9, k1: 0.9, yBottom: 17, depth: 15, tangent: true, creamFrom: 0.28, creamTo: 0.72, clipK: 1.9, gold: C.gold, cream: C.cream },
     // fixed distances in days (prototype): props/marks stop after the meet, the finish chip shows from this far
     meta: { twin: 5.4, endMarkPad: 0.35, endPropPad: 0.25 },
-  };
+  });
 }
