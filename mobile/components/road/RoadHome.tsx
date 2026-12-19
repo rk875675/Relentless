@@ -184,11 +184,7 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   return (
     <View style={styles.screen}>
       <View style={styles.top}>
-        <RoadHeader
-          road={road}
-          showBackToToday={!focusIsToday}
-          onBackToToday={() => travelRef.current?.travelTo(todayIdx)}
-        />
+        <RoadHeader road={road} />
         {isTester ? (
           // Tester-only reset: hold the RELENTLESS wordmark for ~1 s (RoadHeader is untouched; this sits over the wordmark).
           <Pressable
@@ -215,7 +211,11 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
         >
           <View onLayout={(e) => setCardH(Math.round(e.nativeEvent.layout.height))}>
             {!focusIsToday ? (
-              <FocusDayCard day={focusDay} when={focusIdx > todayIdx ? 'future' : 'past'} meet={road.next_meet} />
+              <FocusDayCard
+                day={focusDay}
+                when={focusIdx > todayIdx ? 'future' : 'past'}
+                onBackToToday={() => travelRef.current?.travelTo(todayIdx)}
+              />
             ) : todayDone ? (
               <DoneCard day={road.today} quote={road.quote} onPractice={() => openLesson(true)} />
             ) : (

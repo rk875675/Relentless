@@ -1,8 +1,20 @@
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '@/lib/theme';
-import { topicColorHex } from '@/lib/road/colors';
-import type { RoadDay } from '@/lib/road/types';
+import { MEET_GOLD, topicColorHex } from '@/lib/road/colors';
+import type { Meet, RoadDay } from '@/lib/road/types';
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function shortDate(day: RoadDay): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(day.date);
+  if (!m) return day.date;
+  return `${day.weekday}, ${MONTHS[Number(m[2]) - 1] ?? ''} ${Number(m[3])}`;
+}
+
+function meetName(meet: Meet): string {
+  return meet.name ?? (meet.kind === 'time_trial' ? 'Time trial' : 'Meet');
+}
 
 type Props = {
   /** The day with status `today_done`. */
@@ -14,11 +26,20 @@ type Props = {
 
 export function DoneCard({ day, quote, onPractice }: Props) {
   const lesson = day.lesson;
+  const meet = day.meet;
   const canPractice = lesson != null && lesson.id != null;
+  const date = shortDate(day);
 
   return (
-    <View style={styles.card}>
-      <View style={styles.banner}>
+    <View style={[styles.card, meet ? styles.cardRace : null]}>
+      {meet ? (
+        <View style={styles.raceBlock}>
+          <Text style={styles.raceEyebrow}>{meet.kind === 'time_trial' ? 'TIME TRIAL' : 'RACE DAY'}</Text>
+          <Text style={styles.raceName} numberOfLines={2}>{meetName(meet)}</Text>
+          <Text style={styles.raceMeta} numberOfLines={1}>{`${date} · Today`}</Text>
+        </View>
+      ) : null}
+      <View style={[styles.banner, meet ? styles.lessonAfterRace : null]}>
         <View style={styles.badge}>
           <View style={styles.check}>
             <Ionicons name="checkmark" size={15} color={colors.white} />
@@ -55,6 +76,41 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 15,
     paddingBottom: 13,
+  },
+  cardRace: {
+    borderWidth: 1,
+    borderColor: MEET_GOLD,
+  },
+  raceBlock: {
+    marginBottom: 2,
+  },
+  raceEyebrow: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    color: MEET_GOLD,
+  },
+  raceName: {
+    marginTop: 5,
+    fontSize: 22,
+    lineHeight: 26,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    color: colors.textPrimary,
+  },
+  raceMeta: {
+    marginTop: 4,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  lessonAfterRace: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
   },
   banner: {
     flexDirection: 'row',

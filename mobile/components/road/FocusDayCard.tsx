@@ -1,11 +1,11 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
 import { colors } from '@/lib/theme';
-import { ROAD_HERO_BORDER, topicColorHex } from '@/lib/road/colors';
+import { MEET_GOLD, ROAD_HERO_BORDER, topicColorHex } from '@/lib/road/colors';
 import type { Meet, RoadDay } from '@/lib/road/types';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const GOLD = '#ECCB5B';
 
 /** "Mon, Jan 18" */
 function shortDate(day: RoadDay): string {
@@ -14,29 +14,72 @@ function shortDate(day: RoadDay): string {
   return `${day.weekday}, ${MONTHS[Number(m[2]) - 1] ?? ''} ${Number(m[3])}`;
 }
 
+function meetName(meet: Meet): string {
+  return meet.name ?? (meet.kind === 'time_trial' ? 'Time trial' : 'Meet');
+}
+
+function raceEyebrow(meet: Meet): string {
+  return meet.kind === 'time_trial' ? 'TIME TRIAL' : 'RACE DAY';
+}
+
+function daysAwayLabel(days: number): string {
+  if (days <= 0) return 'Today';
+  if (days === 1) return '1 day away';
+  return `${days} days away`;
+}
+
+function RaceBlock({ meet, date }: { meet: Meet; date: string }) {
+  const away = meet.days_until < 0 ? null : daysAwayLabel(meet.days_until);
+  return (
+    <View style={styles.raceBlock}>
+      <Text style={styles.raceEyebrow}>{raceEyebrow(meet)}</Text>
+      <Text style={styles.raceName} numberOfLines={2}>{meetName(meet)}</Text>
+      <Text style={styles.raceMeta} numberOfLines={1}>{away ? `${date} · ${away}` : date}</Text>
+    </View>
+  );
+}
+
+function BackToToday({ onPress }: { onPress: () => void }) {
+  return (
+    <TouchableOpacity
+      style={styles.backToday}
+      activeOpacity={0.7}
+      onPress={() => {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        onPress();
+      }}
+      accessibilityRole="button"
+      accessibilityLabel="Back to today"
+    >
+      <Ionicons name="arrow-undo" size={15} color={colors.textSecondary} />
+      <Text style={styles.backTodayText}>Back to today</Text>
+    </TouchableOpacity>
+  );
+}
+
 type Props = {
   day: RoadDay;
   /** 'future': locked until its date. 'past': done or missed. */
   when: 'future' | 'past';
-  /** The road's next meet, to label race day. */
-  meet: Meet | null;
+  onBackToToday: () => void;
 };
 
 /**
  * Docked card for a focused day that is not today (the travelling Road). Future: date, title, lock and when it
- * unlocks. Past: done or missed. Today keeps TodayCard / DoneCard.
+ * unlocks. Past: done or missed. Today keeps TodayCard / DoneCard. Meet days get a race-day header.
  */
-export function FocusDayCard({ day, when, meet }: Props) {
+export function FocusDayCard({ day, when, onBackToToday }: Props) {
   const lesson = day.lesson;
-  const isRace = meet != null && meet.date === day.date;
-  const title = lesson ? lesson.title : isRace ? meet?.name ?? 'Meet' : 'Free day';
+  const meet = day.meet;
+  const title = lesson ? lesson.title : meet ? meetName(meet) : 'Free day';
   const date = shortDate(day);
 
   if (when === 'past') {
     const done = day.status === 'done';
     return (
-      <View style={[styles.card, styles.cardPast]}>
-        <View style={styles.banner}>
+      <View style={[styles.card, styles.cardPast, meet ? styles.cardRace : null]}>
+        {meet ? <RaceBlock meet={meet} date={date} /> : null}
+        <View style={[styles.banner, meet ? styles.lessonAfterRace : null]}>
           <View style={styles.badge}>
             <View style={[styles.check, !done && styles.checkMissed]}>
               {done ? <Ionicons name="checkmark" size={15} color={colors.white} /> : null}
@@ -52,15 +95,17 @@ export function FocusDayCard({ day, when, meet }: Props) {
             <Text style={styles.lessonTitle} numberOfLines={2}>{title}</Text>
           </View>
         </View>
+        <BackToToday onPress={onBackToToday} />
       </View>
     );
   }
 
   return (
-    <View style={[styles.card, styles.cardFuture]}>
-      <View style={styles.kickerRow}>
-        <Text style={[styles.kicker, isRace && styles.kickerRace]} numberOfLines={1}>
-          {`${date.toUpperCase()} · ${isRace ? 'RACE DAY' : `DAY ${day.day_number}`}`}
+    <View style={[styles.card, styles.cardFuture, meet ? styles.cardRace : null]}>
+      {meet ? <RaceBlock meet={meet} date={date} /> : null}
+      <View style={[styles.kickerRow, meet ? styles.lessonAfterRace : null]}>
+        <Text style={styles.kicker} numberOfLines={1}>
+          {meet ? `DAY ${day.day_number}` : `${date.toUpperCase()} · DAY ${day.day_number}`}
         </Text>
         {lesson ? <Text style={styles.minutes}>{`${lesson.minutes} min`}</Text> : null}
       </View>
@@ -68,12 +113,9 @@ export function FocusDayCard({ day, when, meet }: Props) {
       <View style={styles.details}>
         <Ionicons name="lock-closed" size={13} color="#8C8C94" />
         <Text style={styles.detailText} numberOfLines={1}>{`Unlocks on ${date}`}</Text>
-        {isRace && meet?.name && lesson ? <Text style={styles.detailRight} numberOfLines={1}>{meet.name}</Text> : null}
-        {!isRace && lesson ? <Text style={styles.detailRight} numberOfLines={1}>{lesson.topic}</Text> : null}
+        {lesson ? <Text style={styles.detailRight} numberOfLines={1}>{lesson.topic}</Text> : null}
       </View>
-      <View style={styles.locked}>
-        <Text style={styles.lockedText}>Locked</Text>
-      </View>
+      <BackToToday onPress={onBackToToday} />
     </View>
   );
 }
@@ -96,6 +138,41 @@ const styles = StyleSheet.create({
     paddingTop: 15,
     paddingBottom: 13,
   },
+  cardRace: {
+    borderWidth: 1,
+    borderColor: MEET_GOLD,
+  },
+  raceBlock: {
+    marginBottom: 2,
+  },
+  raceEyebrow: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    color: MEET_GOLD,
+  },
+  raceName: {
+    marginTop: 5,
+    fontSize: 22,
+    lineHeight: 26,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    color: colors.textPrimary,
+  },
+  raceMeta: {
+    marginTop: 4,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  lessonAfterRace: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
   kickerRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -109,9 +186,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.4,
     color: colors.accentLight,
-  },
-  kickerRace: {
-    color: GOLD,
   },
   minutes: {
     fontSize: 11,
@@ -150,20 +224,22 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.textSecondary,
   },
-  locked: {
+  backToday: {
     height: 44,
     marginTop: 12,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
     borderRadius: 12,
-    backgroundColor: '#2C2C31',
-    borderWidth: 1,
-    borderColor: '#3A3A40',
+    backgroundColor: 'transparent',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
   },
-  lockedText: {
+  backTodayText: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#77777F',
+    color: colors.textSecondary,
   },
   banner: {
     flexDirection: 'row',
