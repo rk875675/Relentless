@@ -251,7 +251,7 @@ if (args.includes('--v3')) {
   const wrap = t => { if (t.length <= 15) return [t]; const sp = []; for (let i = 0; i < t.length; i++) if (t[i] === ' ') sp.push(i); let b = sp[0]; for (const i of sp) if (Math.abs(i - t.length / 2) < Math.abs(b - t.length / 2)) b = i; return [t.slice(0, b), t.slice(b + 1)]; };
   const BOX = 150, MBOX = 190;
   const only = opt('--only');
-  const sceneList = [['first', 0], ['mid', Math.round((FT + FM) / 2)], ['meet-3', FM - 3], ['meet', FM], ['end', FM + 1.0]];
+  const sceneList = opt('--f') ? opt('--f').split(',').map(v => ['f' + v, Number(v)]) : [['first', 0], ['mid', Math.round((FT + FM) / 2)], ['meet-3', FM - 3], ['meet', FM], ['end', FM + 1.0]];
   for (const course of (courses.length ? courses : ['marathon', 'track', 'xc'])) {
     const model = R(`./models/${course}`).default;
     const geo = createGeometry(model);
@@ -311,7 +311,7 @@ if (args.includes('--v3')) {
       const html = path.join(DIR, `.v3-${process.pid}.html`);
       fs.writeFileSync(html, `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#1A1A1B}svg{display:block}</style>${svg}`);
       const prof = path.join(tmp, `profile-${process.pid}`);
-      const out = path.join(outDir, `v3-${course}-${name}.png`);
+      const out = path.join(outDir, `${opt('--tag') ?? 'v3'}-${course}-${name}.png`);
       try {
         execFileSync(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', `--user-data-dir=${prof}`, '--force-device-scale-factor=2', '--window-size=393,574', '--virtual-time-budget=3000', `--screenshot=${out}`, pathToFileURL(html).href], { stdio: 'ignore', timeout: 60000 });
       } finally { fs.rmSync(html, { force: true }); fs.rmSync(prof, { recursive: true, force: true }); }

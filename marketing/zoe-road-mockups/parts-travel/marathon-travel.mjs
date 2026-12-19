@@ -61,7 +61,6 @@ export function build() {
     return { inner, bbox: [Math.min(x0b, -h * 0.28), y0b, Math.max(x1b, h * 0.28), h * 0.07] };
   }
   function tree(h) { const { inner, bbox } = treeInner(h); return addSprite(inner, bbox); }
-  const treeSpr = [[30, 168, 40], [58, 116, 26], [18, 306, 50]].map(([x, y, h]) => ({ abs: [x, y], sprite: tree(h) }));
   const cups = (() => {
     const tw = 44, th = 12; let s = '';
     for (let row = 0; row < 2; row++) for (let i = 0; i < 6; i++) {
@@ -82,10 +81,6 @@ export function build() {
     return [ys, k];
   }
   const props = [];
-  for (const tp of treeSpr) {
-    const [ys, k] = solveRef(tp.abs[0], tp.abs[1], -3);
-    props.push({ sprite: tp.sprite, row: rr(ys), k: rr(k * 1000) / 1000, ref: rr(R.scale(ys) * 1000) / 1000, period: 7.5 });
-  }
   { const [ys, k] = solveRef(40, 262, -3); props.push({ sprite: sprLamp, row: rr(ys), k: rr(k * 1000) / 1000, ref: rr(R.scale(ys) * 1000) / 1000, period: 5 }); }
   props.push({ sprite: sprBollard, row: 314, k: 1.38, ref: 1, period: 0.9, endsAtMeet: true });
   props.push({
@@ -102,22 +97,61 @@ export function build() {
      days; `shift` staggers copies so lamps, banners, benches and groves interleave. */
   const HUE = { blue: C.blue, cream: C.cream, gold: C.goldLight };
   const pole = '#3A4552';
-  const shrubPath = (x, y, rx, ry) => `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="#17211E"/>`;
-  const groveSprite = parts => {
-    let inner = '', x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-    for (const [h, ox, oy] of parts) {
+  // The park: three tidy groves (3-5 trees) and four single trees, all moving props. Trees in a grove are placed left to
+  // right in a single row with a clear gap between the crowns (the generator throws if two crowns would touch), and every
+  // tree is authored at the same size family, so size by depth comes from the road's perspective alone.
+  const grove = hs => {
+    const ts = [];
+    let cursor = 0;
+    hs.forEach(([h, oy], i) => {
       const t2 = treeInner(h);
-      inner += `<g transform="translate(${ox} ${oy})">${t2.inner}</g>`;
-      x0 = Math.min(x0, ox + t2.bbox[0]); y0 = Math.min(y0, oy + t2.bbox[1]); x1 = Math.max(x1, ox + t2.bbox[2]); y1 = Math.max(y1, oy + t2.bbox[3]);
-    }
-    return addSprite(inner, [x0, y0, x1, y1]);
+      const ox = i === 0 ? 0 : cursor - t2.bbox[0] + 16;
+      const tr = { inner: `<g transform="translate(${r1(ox)} ${oy})">${t2.inner}</g>`, x0: ox + t2.bbox[0], x1: ox + t2.bbox[2], y0: oy + t2.bbox[1], y1: oy + t2.bbox[3] };
+      if (i > 0 && ts[i - 1].x1 + 10 > tr.x0) throw new Error('marathon: grove trees overlap');
+      ts.push(tr);
+      cursor = tr.x1;
+    });
+    const mid = (ts[0].x0 + ts[ts.length - 1].x1) / 2;
+    const inner = ts.map(x => x.inner).join('');
+    return addSprite(`<g transform="translate(${r1(-mid)} 0)">${inner}</g>`, [ts[0].x0 - mid, Math.min(...ts.map(x => x.y0)), ts[ts.length - 1].x1 - mid, Math.max(...ts.map(x => x.y1))], 5);
   };
-  const grove1 = groveSprite([[78, -22, 3], [58, 0, -3], [70, 20, 4]]);
-  const grove2 = groveSprite([[90, -14, 0], [46, 18, 5], [38, -34, 6]]);
-  const grove3 = groveSprite([[104, 0, 0], [40, -28, 5], [34, 26, 3]]);
-  const bush = addSprite(`${shrubPath(0, 0, 16, 4.5)}<ellipse cx="0" cy="-5" rx="12.5" ry="6.5" fill="#1B2A27"/><ellipse cx="-3" cy="-7" rx="7" ry="4" fill="#223431"/>`, [-16, -12, 16, 4.5]);
-  const lampBanner = hue => addSprite(`${lampGrad}<ellipse cx="0" cy="0" rx="24" ry="9" fill="${lamp}"/><rect x="-0.8" y="-38" width="1.6" height="38" rx="0.8" fill="${pole}"/><rect x="-2.6" y="-41" width="5.2" height="3.4" rx="1.2" fill="${C.cream}" fill-opacity="0.9"/><circle cx="0" cy="-39.4" r="7" fill="${C.cream}" fill-opacity="0.06"/><path d="M-0.8 -33h-10.5v22l5.25 -4.2l5.25 4.2Z" fill="#262D3A" stroke="#3A4558" stroke-width="0.7"/><rect x="-11.3" y="-33" width="10.5" height="3.2" fill="${HUE[hue]}" fill-opacity="0.85"/><rect x="-8.8" y="-26" width="5.6" height="5.6" rx="1.2" fill="${HUE[hue]}" fill-opacity="0.32"/>`, [-24, -42, 24, 9]);
+  const groveA = grove([[64, 0], [72, 4], [60, -2]]);
+  const groveB = grove([[70, 0], [62, 5], [68, -3], [58, 3]]);
+  const groveC = grove([[66, 0], [58, 3], [64, -2], [56, 4], [62, 0]]);
+  const treeOne = grove([[74, 0]]);
+  const treeTwo = grove([[66, 0]]);  // The lamp-lit footpath with the bandstand: one travelling prop (a spur from the park fence out to a pavilion with two
+  // lamps along it), so it moves with the road like the other props. Authored at scale 1; the path ends where the sidewalk fence is.
+  const bandstand = (() => {
+    const kFar = -3.9, kNear = -2.5;
+    const sc0 = R.scale(170);
+    const [xa, ya] = R.offset(170, kFar), [xb, yb] = R.offset(170, kNear);
+    const ex = (xb - xa) / sc0, ey = (yb - ya) / sc0;               // end of the path, relative to the pavilion, at scale 1
+    const P = [[30, 3], [ex * 0.3, ey * 0.3 + 12], [ex * 0.65, ey * 0.65 - 10], [ex, ey]];
+    const cr = (i, t) => { const p0 = P[Math.max(0, i - 1)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(P.length - 1, i + 2)]; const f = k => 0.5 * ((2 * p1[k]) + (-p0[k] + p2[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t * t + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t * t * t); return [f(0), f(1)]; };
+    const line = [];
+    for (let i = 0; i < P.length - 1; i++) for (let s = 0; s < 8; s++) line.push(cr(i, s / 8));
+    line.push(P[P.length - 1]);
+    const Lp = [], Rp = [];
+    line.forEach((p, i) => {
+      const q = line[Math.min(line.length - 1, i + 1)], r0 = line[Math.max(0, i - 1)];
+      let dx = q[0] - r0[0], dy = q[1] - r0[1]; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+      Lp.push([p[0] - dy * 9, p[1] + dx * 9]); Rp.push([p[0] + dy * 9, p[1] - dx * 9]);
+    });
+    const poly = pts => 'M' + pts.map(([x, y]) => `${r1(x)} ${r1(y)}`).join('L') + 'Z';
+    let d = `<path d="${poly(Lp.concat(Rp.reverse()))}" fill="#34423F"/><path d="M${Lp.map(([x, y]) => `${r1(x)} ${r1(y)}`).join('L')}" fill="none" stroke="#4A5C58" stroke-width="1"/>`;
+    for (const idx of [Math.floor(line.length * 0.38), Math.floor(line.length * 0.78)]) {
+      const [x, y] = line[idx];
+      d += `<ellipse cx="${r1(x)}" cy="${r1(y - 6)}" rx="24" ry="9" fill="url(#lg)"/><rect x="${r1(x - 0.8)}" y="${r1(y - 40)}" width="1.6" height="34" rx="0.8" fill="${pole}"/><rect x="${r1(x - 2.6)}" y="${r1(y - 43)}" width="5.2" height="3.4" rx="1.2" fill="${C.cream}" fill-opacity="0.9"/>`;
+    }
+    d += `<ellipse cx="0" cy="2" rx="52" ry="10" fill="#0F1614" fill-opacity="0.7"/><rect x="-42" y="-10" width="84" height="11" rx="2" fill="#2A3342"/><rect x="-42" y="-10" width="84" height="2" fill="#47536A" fill-opacity="0.8"/><rect x="-35" y="-48" width="70" height="38" fill="#161B24"/>`;
+    for (const cx of [-35, -17.5, 0, 17.5, 35]) d += `<rect x="${cx - 1.8}" y="-48" width="3.6" height="38" rx="1" fill="#3A4558"/>`;
+    d += `<rect x="-10" y="-40" width="20" height="28" rx="2" fill="${C.cream}" fill-opacity="0.13"/><circle cx="0" cy="-30" r="3.4" fill="${C.cream}" fill-opacity="0.8"/>`;
+    d += `<path d="M-48 -48L0 -76L48 -48Z" fill="#2A3342" stroke="#4B586E" stroke-width="1.6" stroke-linejoin="round"/><rect x="-1.2" y="-88" width="2.4" height="13" fill="#4B586E"/><circle cx="0" cy="-89" r="3" fill="${C.goldLight}" fill-opacity="0.9"/>`;
+    const xs = [-52, 52, ...line.map(p => p[0] - 26), ...line.map(p => p[0] + 26)], ys = [-96, 12, ...line.map(p => p[1] - 50), ...line.map(p => p[1] + 16)];
+    return addSprite(`${lampGrad}${d}`, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], 3);
+  })();  const lampBanner = hue => addSprite(`${lampGrad}<ellipse cx="0" cy="0" rx="24" ry="9" fill="${lamp}"/><rect x="-0.8" y="-38" width="1.6" height="38" rx="0.8" fill="${pole}"/><rect x="-2.6" y="-41" width="5.2" height="3.4" rx="1.2" fill="${C.cream}" fill-opacity="0.9"/><circle cx="0" cy="-39.4" r="7" fill="${C.cream}" fill-opacity="0.06"/><path d="M-0.8 -33h-10.5v22l5.25 -4.2l5.25 4.2Z" fill="#262D3A" stroke="#3A4558" stroke-width="0.7"/><rect x="-11.3" y="-33" width="10.5" height="3.2" fill="${HUE[hue]}" fill-opacity="0.85"/><rect x="-8.8" y="-26" width="5.6" height="5.6" rx="1.2" fill="${HUE[hue]}" fill-opacity="0.32"/>`, [-24, -42, 24, 9]);
   const lampBannerR = hue => addSprite(`${lampGrad}<ellipse cx="0" cy="0" rx="24" ry="9" fill="${lamp}"/><rect x="-0.8" y="-38" width="1.6" height="38" rx="0.8" fill="${pole}"/><rect x="-2.6" y="-41" width="5.2" height="3.4" rx="1.2" fill="${C.cream}" fill-opacity="0.9"/><circle cx="0" cy="-39.4" r="7" fill="${C.cream}" fill-opacity="0.06"/><path d="M0.8 -33h10.5v22l-5.25 -4.2l-5.25 4.2Z" fill="#262D3A" stroke="#3A4558" stroke-width="0.7"/><rect x="0.8" y="-33" width="10.5" height="3.2" fill="${HUE[hue]}" fill-opacity="0.85"/><rect x="3.2" y="-26" width="5.6" height="5.6" rx="1.2" fill="${HUE[hue]}" fill-opacity="0.32"/>`, [-24, -42, 24, 9]);
+  const pennant = hue => addSprite(`<ellipse cx="0" cy="0.8" rx="4" ry="1.4" fill="#0E1118" fill-opacity="0.5"/><rect x="-0.6" y="-30" width="1.2" height="30" rx="0.6" fill="#6B768C"/><path d="M0.6 -29h9l-2.4 3.4l2.4 3.4h-9Z" fill="${HUE[hue]}" fill-opacity="0.92"/>`, [-4, -31, 11, 2.5]);
   const bench = addSprite(`<ellipse cx="0" cy="1" rx="19" ry="3.2" fill="#0E1118" fill-opacity="0.55"/><rect x="-16" y="-17" width="32" height="2.4" rx="1" fill="#47536A"/><rect x="-16" y="-12.4" width="32" height="3.6" rx="1.2" fill="#3A4558"/><rect x="-14.6" y="-9" width="2.2" height="9" fill="#2C3442"/><rect x="12.4" y="-9" width="2.2" height="9" fill="#2C3442"/><rect x="-15" y="-17" width="1.8" height="8" fill="#2C3442"/><rect x="13.2" y="-17" width="1.8" height="8" fill="#2C3442"/>`, [-19, -18, 19, 4.5]);
   // low park fence: a post with two rails running along the road toward the next post (tangent measured at the reference row)
   const fenceSprite = (row, k, lenRows, hp) => {
@@ -128,13 +162,19 @@ export function build() {
   };
   const P1 = (sprite, k, period, shift, extra = {}) => props.push({ sprite, row: 300, k, ref: rr(R.scale(300) * 1000) / 1000, period, shift, ...extra });
   const P1ref1 = (sprite, k, period, shift, extra = {}) => props.push({ sprite, row: 300, k, ref: 1, period, shift, ...extra });
-  // bare groves and bushes in the park, staggered so the left side is never empty
-  P1ref1(grove1, -2.3, 5, 0);
-  P1ref1(grove2, -2.05, 5, 2.5);
-  P1ref1(grove3, -2.75, 7.5, 1.4);
-  P1ref1(grove1, -3.3, 9, 4.2);
-  P1ref1(bush, -1.8, 2.6, 0.6);
-  P1ref1(bush, -2.05, 3.7, 2.4);
+  // a few trees, and the bandstand on its footpath (all moving props)
+  // one cycle = 10 prop-days; every prop of a strip sits at least 2.5 days from the next, strips are >= 1.1 k apart
+  props.push({ sprite: bandstand, row: 170, k: -3.9, ref: 0.77, period: 10, shift: 0, endsAtMeet: true });   // the landmark (1.3x)
+  P1ref1(groveA, -2.5, 10, 2);
+  P1ref1(treeOne, -2.2, 10, 6);
+  P1ref1(treeTwo, -2.75, 10, 8.5);
+  P1ref1(treeOne, -3.4, 5, 4.5);
+  P1ref1(groveB, -3.9, 10, 7.2);
+  P1ref1(groveC, -5.0, 5, 1);
+  P1ref1(treeTwo, -5.7, 5, 3.5);
+  P1ref1(groveB, -6.9, 5, 3);
+  P1ref1(treeOne, -8.0, 5, 0.5);
+  P1ref1(treeTwo, -6.9, 5, 0.5);
   // park lamps (some with a banner carrying a small splash of a pillar hue), left and on the seawall
   P1ref1(sprLamp, -1.46, 4, 0, { endsAtMeet: true });
   P1ref1(lampBanner('blue'), -1.46, 12, 2, { endsAtMeet: true });
@@ -143,6 +183,8 @@ export function build() {
   P1ref1(lampBannerR('cream'), 1.44, 8, 1, { endsAtMeet: true });
   P1ref1(lampBannerR('blue'), 1.44, 8, 5, { endsAtMeet: true });
   P1ref1(sprLamp, 1.44, 8, 3, { endsAtMeet: true });
+  P1ref1(pennant('blue'), -1.9, 5.6, 0, { endsAtMeet: true });
+  P1ref1(pennant('cream'), -1.9, 5.6, 2.8, { endsAtMeet: true });
   P1ref1(bench, -1.78, 6, 1.5, { endsAtMeet: true });
   P1ref1(bench, -1.78, 6, 4.5, { endsAtMeet: true });
   // the low fence along the park side of the left sidewalk, and a second water station half a cycle after the first

@@ -84,7 +84,6 @@ export function background(ctx) {
   o.push(`<path d="${windows}" fill="${C.cream}" fill-opacity="0.55"/>`);
   o.push(glow);
   o.push(`<path d="${woods}" fill="#16211F"/>`);
-  o.push(Park.farPark(ctx, HZ));
   o.push(`<rect x="176" y="${HZ - 0.5}" width="230" height="2" fill="#111722"/>`);
   // City lights drawn out short and thin on the water.
   const rr = rng(19);
