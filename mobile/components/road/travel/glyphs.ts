@@ -9,6 +9,32 @@ export interface Glyph {
 
 export const CAP_HEIGHT = 0.72; // cap height as a fraction of the font size
 
+/**
+ * Block capitals for the FINISH lettering on the gantry (the stroke font below is too thin for it). Drawn as filled paths in a
+ * cell 1 tall (cap height = 1, stem weight 0.2), `w` = ink width, `stroke` = drawn as a stroked centre line of weight 0.2 with flat
+ * ends instead (the S). `kern[next]` = extra space after the letter before that one (optical kerning, in cap heights).
+ */
+export interface BlockGlyph {
+  w: number;
+  d: string;
+  stroke?: boolean;
+  kern?: Record<string, number>;
+}
+export const BLOCK_TRACKING = 0.15;
+export const BLOCK_STEM = 0.2;
+export const BLOCK_GLYPHS: Record<string, BlockGlyph> = {
+  F: { w: 0.5, d: 'M0 0H.5V.19H.2V.4H.42V.59H.2V1H0Z', kern: { I: -0.03 } },
+  I: { w: 0.2, d: 'M0 0H.2V1H0Z', kern: { S: -0.02 } },
+  N: { w: 0.68, d: 'M0 0H.2L.48 .64V0H.68V1H.48L.2 .36V1H0Z' },
+  S: {
+    w: 0.5,
+    stroke: true,
+    d: 'M.4 .3C.4 .17 .33 .1 .25 .1C.15 .1 .1 .18 .1 .29C.1 .42 .2 .45 .25 .5C.32 .55 .4 .58 .4 .71C.4 .83 .33 .9 .25 .9C.15 .9 .1 .83 .1 .72',
+    kern: { H: -0.02 },
+  },
+  H: { w: 0.62, d: 'M0 0H.2V.4H.42V0H.62V1H.42V.59H.2V1H0Z' },
+};
+
 export const GLYPHS: Record<string, Glyph> = {
   '0': { w: 0.56, d: 'M.28 0C.48 0 .56 .2 .56 .5C.56 .8 .48 1 .28 1C.08 1 0 .8 0 .5C0 .2 .08 0 .28 0Z' },
   '1': { w: 0.3, d: 'M0 .2L.2 0L.2 1' },

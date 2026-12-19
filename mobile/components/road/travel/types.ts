@@ -102,25 +102,32 @@ export type TravelFinishShape =
   | { t: 'd'; ks: number[]; y0: number; y1: number; step: number; r: number; c: string[]; cw: number[]; a?: number; g?: boolean; seed: number }
   | { t: 'x'; y: number; k0: number; k1: number; c: string; a?: number; w: number; g?: boolean };
 
-/** Timing gantry / finish arch drawn procedurally between two posts so it always joins up with the road. */
+/**
+ * The finish gantry / banner: one rigid object standing on the finish line. Its posts stand on the line's own ends (k0 / k1:
+ * the road / track / trail edges, the same rails the line is drawn between) at the depth of the line's centre stripe, so it
+ * moves with the line at every focus. All sizes are fractions of the road's width at the line (the k0..k1 span at the road's own
+ * scale there), so the structure keeps the road's proportions and perspective at any distance.
+ */
 export interface TravelGantry {
   k0: number;
   k1: number;
-  /** Distance of the posts' feet from the meet day, in days. */
-  y: number;
-  /** Height of the beam above the top of the meet pin (px), on top of the banner's own height. The arch always stands just taller than the pin. */
-  over: number;
-  /** The arch fades in as the meet row (yM) rises from fadeY[1] to fadeY[0] (default [240, 340]): it comes up from behind the docked card. */
-  fadeY?: [number, number];
-  /** Post width at perspective scale 1. */
+  /** Height of the top of the beam above the line, in road widths. */
+  h: number;
+  /** Depth of the beam face (the strip the lettering sits on), in road widths. */
+  beam: number;
+  /** Post width, in road widths. */
   pw: number;
-  /** Posts / beam colour and the thin trim colour along the beam. */
+  /** The gantry fades in as the meet row (yM) rises from fadeY[1] to fadeY[0] (default [330, 420]): it comes up from behind the docked card. */
+  fadeY?: [number, number];
+  /** Posts and flanges colour, the thin trim along the top of the beam, and the beam face fill. */
   body: string;
   trim: string;
-  /** Hanging banner under the beam: height at scale 1, fill, text and its colour. */
-  banner?: { h: number; fill: string; text?: string; color: string };
-  /** A timing clock on top of the beam (`onTop`) or hung under the banner, at lateral position `k`: width / height at scale 1. */
-  clock?: { k: number; w: number; h: number; text: string; color: string; fill: string; onTop?: boolean };
+  face: string;
+  /** Lettering on the beam face (centred over the road). */
+  text: string;
+  textColor: string;
+  /** Timing clock: a plate on top of the beam (`top`, centred) or inset in the beam face at its right end. `h` = plate height in road widths. */
+  clock?: { text: string; color: string; fill: string; h: number; top?: boolean };
   /** Gold trim fading in on the approach. */
   gold?: boolean;
 }

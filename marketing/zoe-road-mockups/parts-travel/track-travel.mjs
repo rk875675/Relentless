@@ -4,8 +4,9 @@
 //                the purple "travelled" highlight of lane 3, and the finish line (own layer, only with a meet).
 // The camera is fixed; the travel animation slides the moving art along lane 3 using the same day -> row mapping as the marathon.
 import * as u from '../parts/util.mjs';
-import * as FlipTrackArena from '../parts-flip/track-arena-flip.mjs';
-import { ROWS, rowY, MAP, makeRail, retime, r1 as rr } from './common.mjs';
+import * as Env from './track-env.mjs';
+import { banner } from './banner.mjs';
+import { ROWS, rowY, MAP, makeRail, retime, STRETCH, r1 as rr } from './common.mjs';
 import { minify, svgDoc, lint, sprite } from './svg-min.mjs';
 
 const { TOP, r1, poly, clamp, C } = u;
@@ -62,28 +63,19 @@ export function build() {
   surface.push(`<path d="${stripH(-0.12, 0.0, -0.12, 0.13)}" fill="#31353E"/>`);
   surface.push(`<path d="${stripH(-0.12, 0.13, 0.03, 0.13)}" fill="#9BA2B2"/>`);
   surface.push(`<path d="${strip(0.0, 0.05)}" fill="#181214" fill-opacity="0.45"/>`);
-  // roof banners (static, hang from the roof over the far stands)
-  const banners = (() => {
-    const B = [[292, 30, '#2A303C', C.cream], [308, 34, '#2A303C', C.gold], [324, 28, '#253246', C.blue], [340, 32, '#2A303C', C.cream], [356, 27, '#2A303C', C.gold]];
-    let d = '';
-    for (const [x, h, fill, stripe] of B) {
-      d += `<path d="M${x} -4h11v${h}l-5.5 -3.5l-5.5 3.5Z" fill="${fill}"/>`;
-      d += `<rect x="${x}" y="${h - 12}" width="11" height="1.6" fill="${stripe}" fill-opacity="0.75"/>`;
-      d += `<rect x="${x + 4}" y="${h - 9}" width="3" height="3" rx="0.6" fill="${stripe}" fill-opacity="0.55"/>`;
-    }
-    return d;
-  })();
-  const bgSvg = svgDoc(minify([FlipTrackArena.under(ctx), surface.join('\n'), banners].join('\n')));
+  // (the roof banners are moving props now, see below)
+  const bgSvg = svgDoc(minify([Env.under(ctx), surface.join('\n')].join('\n')));
   lint('track bg', bgSvg);
 
   /* ---------------- geometry ---------------- */
   const rowS = Array.from({ length: ROWS.n }, (_, i) => sAtY(rowY(i)));
-  // (the rail at k = 100 is the top rail of the stands: it lets the crowd on the seats, k 30..80, sit between the track and the rail)
-  const eRail = N * lw + 2.2 + 0.14 + 7 * 1.05, hRail = 0.85 + 8 * 0.56 + 0.05;
+  // The seating plane (through the middle of every tread) is sampled by the rails k = 8 (first tier), 44 (middle tier) and 80
+  // (the concourse); k = 100 is the top rail of the stands (balustrade). Anything at 8 <= k <= 80 sits on the seats, k = 100 on the rail.
+  const SR = Env.standRails(N * lw + 2.2);
   const kLap = -3.4, kCurb = -0.06 / lw, kStands = 100;
-  const KS = [kLap, kCurb, 0, 1, 2, 3, 4, 5, 6, kStands].map(k => rr(k * 1000) / 1000);
-  const eOf = k => (k === 100 ? eRail : k * lw);
-  const hOf = k => (k === 100 ? hRail : 0);
+  const KS = [kLap, kCurb, 0, 1, 2, 3, 4, 5, 6, 8, 44, 80, kStands].map(k => rr(k * 1000) / 1000);
+  const eOf = k => (SR[k] ? SR[k][0] : k * lw);
+  const hOf = k => (SR[k] ? SR[k][1] : 0);
   const rails = KS.map(k => makeRail(k, y => { const s = rowS[Math.round((y - ROWS.y0) / ROWS.step)]; return at(s, eOf(k), hOf(k)); }));
   const centerK = 2.5;
   rails.push(makeRail(centerK, y => { const s = rowS[Math.round((y - ROWS.y0) / ROWS.step)]; return at(s, eL); }));
@@ -114,7 +106,7 @@ export function build() {
     const sP = camS + 26, rowP = rowOfS(sP);
     const [x0, y0] = at(sP, -0.06, 0), [x1, y1] = at(sP, -0.06, 0.22);
     const hh = y0 - y1, dx = x1 - x0;
-    const spr = addSprite(`<path d="M0 0L${r1(dx)} ${r1(-hh)}" stroke="#A8B0C0" stroke-opacity="0.55" stroke-width="1.1" stroke-linecap="round" fill="none"/>`, [Math.min(0, dx), -hh, Math.max(0, dx), 0], 1);
+    const spr = addSprite(`<ellipse cx="0.4" cy="0.2" rx="1.8" ry="0.55" fill="#07090C" fill-opacity="0.32"/><path d="M0 0L${r1(dx)} ${r1(-hh)}" stroke="#B6BECE" stroke-opacity="0.62" stroke-width="1.1" stroke-linecap="round" fill="none"/><circle cx="${r1(dx)}" cy="${r1(-hh)}" r="0.75" fill="#E4E9F2" fill-opacity="0.5"/>`, [Math.min(-1.8, dx), -hh - 1, Math.max(2.2, dx), 0.8], 1, [Math.min(0, dx) - 0.6, -hh - 1, Math.max(0, dx) + 0.6, 0]);
     props.push({ sprite: spr, row: rr(rowP), k: rr(kCurb * 1000) / 1000, ref: scaleAtRow(rowP), period: 1, endsAtMeet: true });
   }
   // lap counter on the infield with its bell (period 16 days)
@@ -137,8 +129,75 @@ export function build() {
     });
   }
 
+  /* ---------------- the stands: aisles (marks), seated groups and the rail lamps (props) ----------------
+     Everything on the stands is authored in q (the stretched day axis) and handed over in prototype days (x STRETCH; `retime`
+     divides them again). Props keep their phase relative to today (today is a whole day), marks are absolute; to keep a group
+     from ever sitting on an aisle every stand prop uses a whole-day period and the aisles repeat every 2 days. Props anchor
+     at the centre-line row of q = 0 (row 162, a knot of the day map) so their phase is exactly today + shift. */
+  const pd = q => q * STRETCH;
+  const ROW_Q0 = MAP.y[6];
+  const STAND_REF = 11.6;                          // dm sprites on the seats are ~14% smaller than on lane 3 (the stands are farther from the camera)
+  const tierK = t => Env.kOfTier(t);
+  const SKIN = ['#B58C72', '#8C6851', '#CDA88D', '#6F5240'], HAIR = ['#1B1714', '#3B2A20', '#5B4A38', '#8C8470'];
+  const BODY = ['#2C3345', '#394159', '#454B57', '#564E42', '#2F3E50', '#4A404A'];
+  const JACKET = { blue: '#3F73B0', gold: '#A98B2E', cream: '#B8B199' };
+  // one seated spectator: head and shoulders over the seat-back, base at (x, y) in dm
+  const person = (x, y, body, skin, hair) => {
+    const w = 2.15;
+    return `<path d="M${r1(x - w)} ${r1(y)}C${r1(x - w)} ${r1(y - 4.4)} ${r1(x - 1.3)} ${r1(y - 6.3)} ${r1(x)} ${r1(y - 6.3)}S${r1(x + w)} ${r1(y - 4.4)} ${r1(x + w)} ${r1(y)}Z" fill="${body}"/>`
+      + `<rect x="${r1(x - 0.5)}" y="${r1(y - 7.3)}" width="1" height="1.4" fill="${skin}"/>`
+      + `<circle cx="${r1(x)}" cy="${r1(y - 8.4)}" r="1.2" fill="${skin}"/>`
+      + `<path d="M${r1(x - 1.25)} ${r1(y - 8.5)}A1.25 1.25 0 0 1 ${r1(x + 1.25)} ${r1(y - 8.5)}Z" fill="${hair}"/>`
+      + `<path d="M${r1(x - w)} ${r1(y - 0.9)}H${r1(x + w)}V${r1(y)}H${r1(x - w)}Z" fill="#090B0F" fill-opacity="0.38"/>`;
+  };
+  // a small group: [dx, dy, body, skin, hair]; the base of the seat row is the sprite's origin
+  const group = people => {
+    let inner = '', x0 = 1e9, x1 = -1e9;
+    for (const [dx, dy, body, si, hi] of people) { inner += person(dx, dy, body, SKIN[si], HAIR[hi]); x0 = Math.min(x0, dx - 2.2); x1 = Math.max(x1, dx + 2.2); }
+    return addSprite(inner, [x0, -10, x1, 0.5], 1, [x0, -9.7, x1, 0]);
+  };
+  const g = {
+    a1: group([[-5.4, 0, BODY[0], 0, 0], [0, 0.3, JACKET.blue, 2, 1], [5.2, 0, BODY[2], 1, 0]]),
+    a2: group([[-2.7, 0, JACKET.cream, 3, 2], [2.8, 0.3, BODY[1], 0, 1]]),
+    b1: group([[-5, 0.2, BODY[3], 2, 1], [0.2, 0, BODY[4], 1, 0], [5.3, 0.3, JACKET.gold, 0, 3]]),
+    b2: group([[-2.6, 0, BODY[5], 0, 1], [2.7, 0.2, BODY[0], 3, 0]]),
+    c1: group([[-2.8, 0, JACKET.gold, 1, 0], [2.7, 0.2, BODY[2], 2, 2]]),
+    c2: group([[-5.3, 0.2, BODY[1], 3, 0], [0, 0, JACKET.blue, 0, 1], [5.4, 0.1, BODY[4], 2, 3]]),
+    d1: group([[0, 0, JACKET.cream, 2, 3]]),
+    d2: group([[-2.6, 0.2, BODY[2], 1, 1], [2.7, 0, BODY[3], 0, 2]]),
+    d3: group([[0, 0.1, JACKET.blue, 3, 0]]),
+    d4: group([[-5, 0, BODY[0], 2, 1], [0.1, 0.2, JACKET.gold, 1, 0], [5.2, 0, BODY[5], 3, 3]]),
+  };
+  // the rail light: a small warm fixture sitting on the guard rail along the dasher wall (no post), its glow on the rail
+  const lamp = addSprite(
+    `<circle cx="0" cy="-2.4" r="9" fill="${C.goldLight}" fill-opacity="0.045"/><circle cx="0" cy="-2.4" r="5.2" fill="${C.goldLight}" fill-opacity="0.09"/><circle cx="0" cy="-2.4" r="2.8" fill="${C.goldLight}" fill-opacity="0.16"/>`
+    + `<rect x="-1.1" y="-1.2" width="2.2" height="1.2" rx="0.3" fill="#4A5366"/><rect x="-1.5" y="-3.6" width="3" height="2.4" rx="1" fill="${C.goldLight}" fill-opacity="0.95"/><rect x="-0.8" y="-3.2" width="1.6" height="1.2" rx="0.5" fill="#FFF3C4"/>`,
+    [-9, -11.4, 9, 6.6], 1, [-1.6, -3.7, 1.6, 0]);
+  const STAND = (sprite, line, ph, T, extra = {}) => props.push({ sprite, row: ROW_Q0, k: line, ref: STAND_REF, period: pd(T), shift: pd(ph), endsAtMeet: true, ...extra });
+  // seated groups: three lines (rows of seats), alternating two groups each (period 2 days, the twin one day later)
+  const LINE = { A: tierK(0.7), B: tierK(2.9), C: tierK(5.1) };
+  STAND(g.a1, LINE.A, 0.25, 2); STAND(g.a2, LINE.A, 1.25, 2);
+  STAND(g.b1, LINE.B, 0.75, 2); STAND(g.b2, LINE.B, 1.75, 2);
+  STAND(g.c1, LINE.C, 0.25, 2); STAND(g.c2, LINE.C, 1.25, 2);
+  STAND(g.d1, LINE.A, 0.75, 2); STAND(g.d2, LINE.A, 1.75, 2);        // the odd single / pair between the groups
+  STAND(g.d3, LINE.B, 0.25, 2); STAND(g.d4, LINE.B, 1.25, 2);
+  // the receding row of lamps along the stands' guard rail (k = 100), every half day, the track's version of the marathon's promenade lamps
+  STAND(lamp, 100, 0, 0.5);
+
   /* ---------------- marks ---------------- */
   const marks = [];
+  {
+    // stair aisles across the seats every 2 days: a concrete stair (lighter than the seats), two edge lines and step lights at every tier
+    const AL = 0.12, AP = 2;
+    const aisle = (len, off, segs, color, alpha) => marks.push({ period: pd(AP), len: pd(len), shift: pd(off), steps: 1, segs, color, alpha, minRow: 48 });
+    aisle(AL, -AL / 2, [[8, 80]], '#474D5A', 0.96);
+    aisle(0.012, -AL / 2, [[8, 80]], C.cream, 0.4);
+    aisle(0.012, AL / 2 - 0.012, [[8, 80]], C.cream, 0.4);
+    const lights = [];
+    for (let i = 0; i < Env.TIERS; i++) { const kc = tierK(i + 0.5); lights.push([rr((kc - 0.9) * 100) / 100, rr((kc + 0.9) * 100) / 100]); }
+    aisle(0.014, -AL / 2 + 0.014, lights, C.goldLight, 0.55);
+    aisle(0.014, AL / 2 - 0.028, lights, C.goldLight, 0.55);
+  }
   for (let j = 0; j < N; j++) {                    // staggered start ticks, one per lane
     marks.push({ period: 2.5, len: 0.05, shift: rr(j * 0.09 * 100) / 100, steps: 1, segs: [[rr((j + 0.15 / lw) * 1000) / 1000, rr((j + 1 - 0.15 / lw) * 1000) / 1000]], color: C.cream, alpha: 0.38, minRow: 48 });
   }
@@ -152,12 +211,8 @@ export function build() {
   void sFar; void sNear;
   /* The finish scene. Sprites below are authored in decimetres (10 units = 1 m, ref 10), so they scale with the lanes. */
   const D = (inner, bbox, pad) => addSprite(inner, bbox, pad);
-  const HUE = { blue: C.blue, cream: C.cream, gold: C.goldLight };
   const tentDm = roof => D(`<ellipse cx="0" cy="2" rx="19" ry="3.4" fill="#0A130F" fill-opacity="0.6"/><path d="M-14 -20V0M14 -20V0" stroke="#5A667C" stroke-width="1.1"/><path d="M-15.5 -20L-4 -29H4L15.5 -20Z" fill="${roof}"/><path d="M0 -29L15.5 -20H5Z" fill="#000" fill-opacity="0.22"/><rect x="-15.5" y="-20" width="31" height="3.4" fill="${roof}"/><rect x="-15.5" y="-16.8" width="31" height="0.9" fill="#000" fill-opacity="0.35"/><rect x="-11" y="-10" width="22" height="10" rx="1" fill="#12171B"/>`, [-19, -30, 19, 5]);
   const tents = [tentDm('#2D4F7A'), tentDm('#80796A'), tentDm('#74642A')];
-  const coneDm = hue => D(`<ellipse cx="0" cy="0.5" rx="3.4" ry="1.2" fill="#0A130F" fill-opacity="0.5"/><path d="M-2.2 0L0 -7.4L2.2 0Z" fill="${hue}" fill-opacity="0.9"/><rect x="-1.2" y="-4" width="2.4" height="1" fill="#F0E8D0" fill-opacity="0.8"/>`, [-3.5, -8, 3.5, 2], 0.5);
-  const cones = [coneDm(C.blue), coneDm(C.cream), coneDm(C.goldLight)];
-  const poleDm = hue => D(`<rect x="-0.5" y="-44" width="1" height="44" rx="0.5" fill="#7C879C"/><path d="M0.5 -43h11l-3 3.6l3 3.6h-11Z" fill="${hue}" fill-opacity="0.95"/>`, [-1, -45, 12, 1], 0.5);
   const tableDm = D(`<ellipse cx="0" cy="1.5" rx="13" ry="2.6" fill="#0A130F" fill-opacity="0.55"/><rect x="-12" y="-8" width="24" height="8" rx="0.8" fill="#22385A"/><rect x="-12" y="-8" width="24" height="1.1" fill="${C.blue}" fill-opacity="0.55"/><path d="${Array.from({ length: 6 }, (_, i) => `M${r1(-9.5 + i * 3.8)} -8l-0.3 -3.2h2.6l-0.3 3.2Z`).join('')}" fill="${C.cream}" fill-opacity="0.82"/>`, [-13, -12, 13, 4]);
   const ground = [];
   const under = [];
@@ -177,18 +232,20 @@ export function build() {
   ground.push({ t: 'q', k0: 2.1, k1: 2.9, y0: Y0 + 6, y1: 600, c: '#54451C', a: 0.5 });
   ground.push({ t: 'l', k: 2.1, y0: Y0 + 6, y1: 600, c: C.gold, a: 0.4, w: 0.9 });
   ground.push({ t: 'l', k: 2.9, y0: Y0 + 6, y1: 600, c: C.gold, a: 0.4, w: 0.9 });
-  // cones at the start of the run-out, tents and a water table on the infield, flag poles along the infield barrier
-  [[Y0 + 4, -0.3, 0], [Y0 + 4, 6.3, 2], [Y0 + 4, -0.3, 1], [Y0 + 4, 6.3, 0]].forEach(([y, k, c2], i) => over.push(FY(y + (i > 1 ? 6 : 0), k, cones[c2], { ref: 14 })));
+  // tents and a water table on the infield, feather banners along the infield edge (banner.mjs; the cloth flies over the infield)
   [[Y0 + 78, -1.1, 0], [Y0 + 200, -1.1, 2]].forEach(([y, k, t2]) => over.push(FY(y, k, tents[t2], { ref: 17 })));
   over.push(FY(Y0 + 128, -0.62, tableDm, { ref: 14 }));
-  for (const [y, h] of [[Y0 + 36, 'gold'], [Y0 + 110, 'blue'], [Y0 + 190, 'cream'], [Y0 + 290, 'gold'], [Y0 + 410, 'blue']]) over.push(FY(y, -0.32, poleDm(HUE[h]), { ref: 22 }));
-  // pennants on the approach (gold ones only appear in the last days)
-  for (let y = -170; y <= 10; y += 36) over.push(FY(y, -0.32, poleDm(C.goldLight), { g: true, ref: 22 }));
+  const flagSpr = {};
+  const bannerSpr = hue => (flagSpr[hue] ??= (b => addSprite(b.inner, b.bbox, 1, b.core))(banner(hue, -1)));
+  for (const [y, h] of [[Y0 + 40, 'blue'], [Y0 + 150, 'cream'], [Y0 + 300, 'blue']]) over.push(FY(y, -0.32, bannerSpr(h)));
+  // gold banners on the approach, coming in over the last days
+  for (const y of [-150, -90, -30]) over.push(FY(y, -0.32, bannerSpr('gold'), { g: true }));
   over.sort((a2, b2) => a2.yOff - b2.yOff);
+  // the gantry stands on the line's own ends (the track edges, k 0 and 6) at the line's centre stripe; sizes are fractions of the track's width there
   const gantries = [{
-    k0: -0.3, k1: 6.3, y: 34, over: 12, pw: 0.28, body: '#4A566C', trim: C.cream,
-    banner: { h: 0.9, fill: '#1B2230', text: 'FINISH', color: C.cream },
-    clock: { k: 5.35, w: 1.9, h: 0.7, text: '9:48.32', color: C.goldLight, fill: '#10141B' },
+    k0: 0, k1: 6, h: 0.92, beam: 0.15, pw: 0.02, body: '#5C6882', trim: '#C9C3B2', face: '#1A2232',
+    text: 'FINISH', textColor: C.cream,
+    clock: { text: '9:48.32', color: C.goldLight, fill: '#10141B', h: 0.085 },
     gold: true,
   }];
   const finish = {
@@ -199,9 +256,9 @@ export function build() {
     notches: null,
     ground, under, over, gantries,
   };
-  // the solid static details of the scene (screen boxes): the roof banners hanging over the far stands. (The stands and the
-  // infield are flat fills; nothing moves over the banners: props only show from row 38 down.)
-  const statics = [[290, -4, 368, 36]];
+  // the solid static details of the scene (screen boxes): none (the stands, the wall and the infield are flat parallel art that the
+  // stand props are meant to sit on)
+  const statics = [];
   return retime({
     course: 'track', width: 393, height: 574,
     bgSvg, roadSvg: '', endsAtFinish: false,

@@ -3,6 +3,8 @@
 // moving parts + simple pin markers) and renders them with headless Chrome into png-travel/frame-{course}-{day}.png.
 // Usage: node verify-travel.mjs [course] [--days 0,3,12,25] [--meet 27] [--no-meet]
 //        node verify-travel.mjs [course] --motion    motion-continuity check of every prop, pin and label (pass/fail table)
+//        node verify-travel.mjs [course] --finish    the finish structures: stills finish-{course}-{approach,at}.png, video/finish-marathon.mp4 and the
+//                                                    post / line alignment check (pass/fail; --video-all: a video per course)
 //        node verify-travel.mjs [course] --video     30 fps scroll videos (video/travel-*.mp4) + stills (png-travel/v6-*.png)
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,12 +52,12 @@ class Path {
   addCircle(x, y, r) { this.d += `M${(x - r).toFixed(2)} ${y.toFixed(2)}a${r.toFixed(2)} ${r.toFixed(2)} 0 1 0 ${(2 * r).toFixed(2)} 0a${r.toFixed(2)} ${r.toFixed(2)} 0 1 0 ${(-2 * r).toFixed(2)} 0Z`; return this; }
 }
 class Paint {
-  constructor() { this.color = '#000'; this.alpha = 1; this.style = 0; this.sw = 1; }
+  constructor() { this.color = '#000'; this.alpha = 1; this.style = 0; this.sw = 1; this.cap = 0; this.join = 0; }
   setAntiAlias() {} setColor(c) { this.color = c; } setAlphaf(a) { this.alpha = a; } setStyle(s) { this.style = s; }
-  setStrokeCap() {} setStrokeJoin() {} setStrokeWidth(w) { this.sw = w; }
+  setStrokeCap(c) { this.cap = c; } setStrokeJoin(j) { this.join = j; } setStrokeWidth(w) { this.sw = w; }
   setShader(sh) { this.shader = sh; }
   attrs() {
-    if (this.shader) return `fill="url(#${this.shader.id})"`; return this.style === 1 ? `fill="none" stroke="${this.color}" stroke-opacity="${this.alpha}" stroke-width="${this.sw.toFixed(3)}" stroke-linecap="round" stroke-linejoin="round"` : `fill="${this.color}" fill-opacity="${this.alpha}"`; }
+    if (this.shader) return `fill="url(#${this.shader.id})"`; return this.style === 1 ? `fill="none" stroke="${this.color}" stroke-opacity="${this.alpha}" stroke-width="${this.sw.toFixed(3)}" stroke-linecap="${['butt', 'round', 'square'][this.cap]}" stroke-linejoin="${['miter', 'round', 'bevel'][this.join]}"` : `fill="${this.color}" fill-opacity="${this.alpha}"`; }
 }
 class Canvas {
   constructor() { this.frag = ''; this.stack = []; this.open = 0; }
@@ -65,6 +67,7 @@ class Canvas {
   saveLayer(paint) { this.stack.push(0); this._g(`opacity="${paint.alpha}"`); }
   translate(x, y) { this._g(`transform="translate(${x} ${y})"`); }
   scale(x, y) { this._g(`transform="scale(${x} ${y})"`); }
+  skew(sx, sy) { this._g(`transform="matrix(1 ${sy} ${sx} 1 0 0)"`); }
   clipPath(p) { const id = 'c' + ++clipId; this.frag += `<clipPath id="${id}"><path d="${p.d}"/></clipPath>`; this._g(`clip-path="url(#${id})"`); }
   drawPath(p, paint) { this.frag += `<path d="${p.d}" ${paint.attrs()}/>`; }
   drawCircle(x, y, r, paint) {
@@ -86,7 +89,7 @@ const Skia = {
   Color: c => c,
   Shader: { MakeRadialGradient: (_c, _r, colors, pos) => ({ id: 'rg' + ++shaderId, stops: colors.map((c, i) => [pos[i], c]) }) },
 };
-const S = { Skia, TileMode: { Clamp: 0 }, PaintStyle: { Fill: 0, Stroke: 1 }, StrokeCap: { Round: 1 }, StrokeJoin: { Round: 1 }, ClipOp: { Intersect: 1 } };
+const S = { Skia, TileMode: { Clamp: 0 }, PaintStyle: { Fill: 0, Stroke: 1 }, StrokeCap: { Butt: 0, Round: 1 }, StrokeJoin: { Miter: 0, Round: 1 }, ClipOp: { Intersect: 1 } };
 
 /* ---- frames */
 const chrome = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
@@ -461,6 +464,98 @@ if (args.includes('--video') || args.includes('--stills')) {
     }
   } finally { await browser.close(); }
   process.exit(0);
+}
+
+/* ======================================================================================================================
+ * --finish  : the finish structure of each course. Stills png-travel/finish-{course}-{approach,at}.png (approach = 2 days before
+ *             the meet, at = focused on the meet), the approach video video/finish-marathon.mp4 (--video-all: every course), and the
+ *             alignment check: over the whole last stretch of the scroll, both posts must stand within 2 px of the road / track / trail
+ *             edge (measured against the edge curve itself, at the post's own screen row), the beam must be parallel to the line
+ *             through the feet, and the structure must stay one rigid object (feet / beam / lettering all derive from the line).
+ * ==================================================================================================================== */
+if (args.includes('--finish')) {
+  const { spawn } = await import('node:child_process');
+  const vdir = path.join(DIR, 'video');
+  fs.mkdirSync(vdir, { recursive: true });
+  const FPS = 30;
+  const TOL = 2;
+  let allOk = true;
+  const browser = await startChrome(2);
+  try {
+    for (const course of (courses.length ? courses : ['marathon', 'track', 'xc'])) {
+      const C = loadCourse(course);
+      const { model, geo, world } = C;
+      const specs = makeSpecs(model, course);
+      const layout = new StopsLayout(geo, specs, MFM + 1, true);
+      const tl = { today: MFT, meet: MFM };
+      const frame = f => { const pic = world.draw(f, tl); const fr = layout.update(f, MCARD - 4, 1000 / FPS); return composeSvg(C, specs, f, fr, pic); };
+      layout.settle(MFT);
+      for (const [name, f] of [['approach', MFM - 2], ['at', MFM]]) {
+        layout.settle(f);
+        const out = path.join(outDir, `finish-${course}-${name}.png`);
+        fs.writeFileSync(out, await browser.shot(frame(f)));
+        console.log(`${course} ${name} (day ${f}) -> ${out}`);
+      }
+      // ---- alignment: the edge curve of the road (lateral k of the line's ends) as a polyline, x at a given screen y
+      const g0 = model.finish.gantries[0];
+      // (read straight from the model's sampled rails: the road art's own edge, not through the engine's point function)
+      const rl = [...model.rails].sort((a, b) => a.k - b.k);
+      const edge = k => {
+        let i = 0; while (i < rl.length - 2 && k > rl[i + 1].k) i++;
+        const t = (k - rl[i].k) / (rl[i + 1].k - rl[i].k), pts = [];
+        for (let j = 0; j < model.rows.n; j++) pts.push([rl[i].x[j] + (rl[i + 1].x[j] - rl[i].x[j]) * t, rl[i].y[j] + (rl[i + 1].y[j] - rl[i].y[j]) * t]);
+        return pts;
+      };
+      // the marathon's road art is drawn from the road model's own offset function: measure against that, the truth of the drawn edge
+      const roadModel = course === 'marathon' ? (await import(pathToFileURL(path.join(DIR, 'parts-flip/road-model.mjs')).href)).makeRoad({ id: 'travel', travelled: 'far', todayY: 162 }) : null;
+      const edgeArt = k => { const pts = []; for (let r = 22; r <= 640; r += 0.25) pts.push(roadModel.offset(r, k)); return pts; };
+      const edges = roadModel ? [edgeArt(g0.k0), edgeArt(g0.k1)] : [edge(g0.k0), edge(g0.k1)];
+      const xAtY = (pts, y) => { for (let i = 1; i < pts.length; i++) if ((pts[i - 1][1] - y) * (pts[i][1] - y) <= 0 && pts[i][1] !== pts[i - 1][1]) return pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * ((y - pts[i - 1][1]) / (pts[i][1] - pts[i - 1][1])); return NaN; };
+      let worst = 0, worstF = 0, n = 0, bad = 0, worstSlope = 0, minRatio = Infinity, maxRatio = 0;
+      for (let f = MFM - 3.6; f <= MFM + 1e-9; f += 0.05) {
+        const gg = world.gantry(f, tl);
+        if (!gg || gg.ay < 30 || gg.by < 30 || gg.ay > 560 || gg.by > 560) continue;
+        const da = Math.abs(gg.ax - xAtY(edges[0], gg.ay)), db = Math.abs(gg.bx - xAtY(edges[1], gg.by));
+        const d = Math.max(da, db);
+        n++;
+        if (!(d <= TOL)) bad++;
+        if (d > worst || Number.isNaN(d)) { worst = d; worstF = f; }
+        // the beam / lettering follow the line through the feet exactly (shear = slope of the line between the feet)
+        worstSlope = Math.max(worstSlope, Math.abs(gg.slope - (gg.by - gg.ay) / (gg.bx - gg.ax)));
+        const ratio = gg.h / gg.span; minRatio = Math.min(minRatio, ratio); maxRatio = Math.max(maxRatio, ratio);
+      }
+      const ok = n > 0 && bad === 0 && worstSlope < 1e-6;
+      allOk = allOk && ok;
+      console.log(`${ok ? 'PASS' : 'FAIL'}  ${course} alignment: ${n} focuses, worst post-to-edge offset ${worst.toFixed(2)} px (at f=${worstF.toFixed(2)}, tolerance ${TOL}), ${bad} over; height / road width ${minRatio.toFixed(2)}..${maxRatio.toFixed(2)}`);
+      // clearance of the lettering over the focused meet pin
+      {
+        layout.settle(MFM);
+        const fr = layout.update(MFM, MCARD - 4, 1000 / FPS).find(x => x.i === MFM);
+        const gg = world.gantry(MFM, tl);
+        const beamBottom = gg.ay - gg.h + gg.bd + gg.slope * gg.wx / 2;
+        console.log(`       at the meet: line row ${gg.y.toFixed(1)}, road width ${gg.span.toFixed(1)} px, beam ${(gg.ay - gg.h).toFixed(1)}..${beamBottom.toFixed(1)}, meet pin tip ${fr.y.toFixed(1)} (scale ${fr.s.toFixed(2)})`);
+      }
+      // ---- the approach video
+      if (course === 'marathon' || args.includes('--video-all')) {
+        const mp4 = path.join(vdir, `finish-${course}.mp4`);
+        const ff = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-i', '-', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '17', '-preset', 'medium', '-movflags', '+faststart', mp4], { stdio: ['pipe', 'inherit', 'inherit'] });
+        const done = new Promise((res, rej) => { ff.on('exit', c => (c === 0 ? res() : rej(new Error('ffmpeg exit ' + c)))); ff.on('error', rej); });
+        const ease = t => t * t * (3 - 2 * t);
+        const f0 = MFM - 3.2, leg = Math.round(3.6 * FPS), hold = Math.round(1.2 * FPS);
+        const path2 = [];
+        for (let i = 0; i < Math.round(0.4 * FPS); i++) path2.push(f0);
+        for (let i = 0; i < leg; i++) path2.push(f0 + (MFM - f0) * ease(i / (leg - 1)));
+        for (let i = 0; i < hold; i++) path2.push(MFM);
+        layout.settle(f0);
+        for (const f of path2) { const png = await browser.shot(frame(f)); if (!ff.stdin.write(png)) await new Promise(r => ff.stdin.once('drain', r)); }
+        ff.stdin.end();
+        await done;
+        console.log(`${course}: ${path2.length} frames @ ${FPS} fps -> ${mp4}`);
+      }
+    }
+  } finally { await browser.close(); }
+  console.log(`\nfinish alignment: ${allOk ? 'PASS' : 'FAIL'}`);
+  process.exit(allOk ? 0 : 1);
 }
 
 // sweep: every fractional focus position, with and without a meet, must draw without throwing or producing NaN

@@ -56,6 +56,8 @@ export interface Geometry {
   cx: (y: number) => number;
   /** screen point of lateral coordinate k at centre-line row y; writes into `out` when given */
   pt: (y: number, k: number, out?: number[]) => number[];
+  /** Like `pt` but exactly on the road's sampled rails (no fold guard): where the road art itself draws lateral coordinate k. For things that must meet the road's edge. */
+  ptRaw: (y: number, k: number, out?: number[]) => number[];
   /** left-most / right-most x that labels must stay clear of, over scene rows [top, bottom] (road mode) */
   span: (top: number, bottom: number) => [number, number];
   /**
@@ -242,5 +244,7 @@ export function createGeometry(model: TravelModel): Geometry {
     return spanOut;
   };
 
-  return { model, rowCap: yEnd + OVERSHOOT - 4, Y, Wq, Yinv, sc, cx, pt, span, qk };
+  const ptRaw = (y: number, k: number, out: number[] = [0, 0]) => rawPt(y, k, out);
+
+  return { model, rowCap: yEnd + OVERSHOOT - 4, Y, Wq, Yinv, sc, cx, pt, ptRaw, span, qk };
 }

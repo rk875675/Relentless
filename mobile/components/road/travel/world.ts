@@ -10,9 +10,8 @@
 // Per frame this does no allocation beyond the recorded picture: paths, paints and the item pool are reused.
 import type { SkCanvas, SkPaint, SkPath, SkPicture } from '@shopify/react-native-skia';
 import type { SkiaModule } from './skiaModule';
-import { CAP_HEIGHT, GLYPHS } from './glyphs';
+import { BLOCK_GLYPHS, BLOCK_STEM, BLOCK_TRACKING, CAP_HEIGHT, GLYPHS } from './glyphs';
 import { createGeometry, type Geometry } from './geometry';
-import { MEET_PIN_SCALE } from './stops';
 import type { TravelFinishShape, TravelFinishSprite, TravelGantry, TravelModel, TravelProp, TravelText } from './types';
 
 export interface Timeline {
@@ -56,8 +55,30 @@ export interface WorldItem {
   y1: number;
 }
 
+/** Where the finish gantry stands (screen px): feet A / B on the line's centre stripe, the line's own centre row, and the drawn sizes. */
+export interface GantryGeom {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  /** mean row of the feet */
+  y: number;
+  /** horizontal distance between the feet */
+  wx: number;
+  /** slope of the line between the feet (the beam follows it) */
+  slope: number;
+  /** the road's width at the line, in px at the road's own scale there */
+  span: number;
+  /** height of the top of the beam above the feet / post width / beam face depth */
+  h: number;
+  pw: number;
+  bd: number;
+}
+
 export interface World {
   draw: (f: number, tl: Timeline) => SkPicture;
+  /** Test hook: the gantry's footprint for this frame, or null (no meet / no gantry). Never called by the app. */
+  gantry: (f: number, tl: Timeline) => GantryGeom | null;
   /** Where the finish area stands this frame (null when there is no meet). */
   finish: (f: number, tl: Timeline) => FinishState | null;
   /** Test hook: every sprite the frame would draw. Allocates; never called by the app. */
@@ -77,6 +98,11 @@ export const FOG_ENTER: [number, number] = [46, 72];
  * shows: a tall prop rises out of the fog without ever standing over the distant scenery.
  */
 export const HORIZON_TOP: [number, number] = [38, 46];
+/**
+ * Per course, for roadside props: on the cross-country course everything static up there (ridges, treelines) is farther away
+ * than anything that moves, so a prop may stand in front of it and only has to stay below the app-background fade.
+ */
+const PROP_HORIZON_TOP: Record<string, [number, number]> = { xc: [14, 24] };
 /** The sampled road ends here. */
 const ROW_MIN = 22;
 const ROW_MAX = 620;
@@ -149,9 +175,9 @@ export function createAssets(S: SkiaModule, model: TravelModel): Assets {
  *   - the app-background fade at the very top of the scene.
  */
 const FOG_H = 134;
-const FOG_COLOR: Record<string, string> = { marathon: '#1E2635', track: '#191C22', xc: '#1C2823' };
+const FOG_COLOR: Record<string, string> = { marathon: '#1E2635', track: '#423E36', xc: '#2B3A36' };
 /** Lateral extent of the road corridor (the course's own k unit) that the fog column covers. */
-const FOG_K: Record<string, [number, number]> = { marathon: [-1.3, 1.3], track: [-0.4, 6.4], xc: [-1.7, 1.7] };
+const FOG_K: Record<string, [number, number]> = { marathon: [-1.3, 1.3], track: [-0.4, 6.4], xc: [-2.8, 2.8] };
 /** [row, opacity] of the column: opaque through the road's far end, then a smooth ease-out. */
 const COLUMN_STOPS: [number, number][] = [
   [0, 1],
@@ -240,12 +266,13 @@ interface Item extends WorldItem {
 }
 
 export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World {
-  const { model, Y, Yinv, sc, pt } = geo;
+  const { model, Y, Yinv, sc, pt, ptRaw } = geo;
   const { Skia } = S;
   const ck = model.centerK;
   const fin = model.finish;
   const bounds = Skia.XYWHRect(0, 0, W, H);
   const [PROP_END_A, PROP_END_B] = model.meta.propEnd;
+  const propHz = PROP_HORIZON_TOP[model.course] ?? HORIZON_TOP;
 
   // Ground positions are visible between these day offsets: from where things melt into the fog to just below the screen
   // (a tall sprite whose base is below the screen can still show its top).
@@ -270,7 +297,6 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
     }
     for (const s of fin.under ?? []) see(s.yOff);
     for (const s of fin.over ?? []) see(s.yOff);
-    for (const g of fin.gantries ?? []) see(g.y);
     see(fin.yBottom);
   }
 
@@ -372,6 +398,71 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
     c.restore();
   }
 
+  // ---- block lettering (the gantry's FINISH): filled capitals, one path per glyph, flat-ended strokes for the S
+  const letterStroke = Skia.Paint();
+  letterStroke.setAntiAlias(true);
+  letterStroke.setStyle(S.PaintStyle.Stroke);
+  letterStroke.setStrokeCap(S.StrokeCap.Butt);
+  letterStroke.setStrokeJoin(S.StrokeJoin.Miter);
+  letterStroke.setStrokeWidth(BLOCK_STEM);
+  const blockPaths = new Map<string, SkPath>();
+  const blockPath = (ch: string): SkPath | null => {
+    let bp = blockPaths.get(ch);
+    if (bp) return bp;
+    const g = BLOCK_GLYPHS[ch];
+    const path = g ? Skia.Path.MakeFromSVGString(g.d) : null;
+    if (!path) return null;
+    bp = path;
+    blockPaths.set(ch, bp);
+    return bp;
+  };
+  /** Width of `str` in block capitals, in cap heights (ink only, kerned). */
+  const blockWidth = (str: string): number => {
+    let w = 0;
+    for (let i = 0; i < str.length; i++) {
+      const g = BLOCK_GLYPHS[str[i]];
+      if (!g) continue;
+      w += g.w;
+      if (i < str.length - 1) w += BLOCK_TRACKING + (g.kern?.[str[i + 1]] ?? 0);
+    }
+    return w;
+  };
+  /** `str` in block capitals, centred on (cx, cy), `cap` px tall. */
+  function drawBlockText(c: SkCanvas, str: string, cx: number, cy: number, cap: number, color: string, alpha: number) {
+    const fillP = fill(color, alpha);
+    letterStroke.setColor(Skia.Color(color));
+    letterStroke.setAlphaf(alpha);
+    let x = cx - (blockWidth(str) * cap) / 2;
+    for (let i = 0; i < str.length; i++) {
+      const g = BLOCK_GLYPHS[str[i]];
+      if (!g) continue;
+      const path = blockPath(str[i]);
+      if (path) {
+        c.save();
+        c.translate(x, cy - cap / 2);
+        c.scale(cap, cap);
+        c.drawPath(path, g.stroke ? letterStroke : fillP);
+        c.restore();
+      }
+      x += (g.w + BLOCK_TRACKING + (g.kern?.[str[i + 1]] ?? 0)) * cap;
+    }
+  }
+  /** Width of `str` in the thin stroke font at cap height `cap` (what drawText lays out). */
+  const thinWidth = (str: string, cap: number): number => {
+    const sw = cap * 0.2;
+    const u = Math.max(0.4, cap - sw);
+    const gap = sw * 1.1;
+    let total = 0;
+    let count = 0;
+    for (let i = 0; i < str.length; i++) {
+      const g = GLYPHS[str[i]];
+      if (!g) continue;
+      total += g.w * GLYPH_SX * u;
+      count++;
+    }
+    return total + Math.max(0, count - 1) * gap;
+  };
+
   // ---- props: reference position -> day offset, and the bounds used to cull / report each copy
   const spriteOf = (i: number | undefined) => (i != null ? model.sprites[i] : undefined);
   const textBox = (texts: TravelText[] | undefined): [number, number, number, number] => {
@@ -409,8 +500,6 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
 
   const tmpA = [0, 0];
   const tmpB = [0, 0];
-  const tmpC = [0, 0];
-
   // ---- the item pool (props + finish sprites), drawn far to near
   const pool: Item[] = [];
   let poolN = 0;
@@ -508,7 +597,7 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
         }
         const pp = pt(ys, p.k, tmpA);
         const z = sc(ys) / p.ref;
-        a *= smooth(HORIZON_TOP[0], HORIZON_TOP[1], pp[1] + o.cy0 * z);
+        a *= smooth(propHz[0], propHz[1], pp[1] + o.cy0 * z);
         if (a <= 0.002) continue;
         // cull only copies that are entirely off screen, so nothing ever pops in view
         if (pp[0] + o.bx0 * z > W || pp[0] + o.bx1 * z < 0 || pp[1] + o.by0 * z > H || pp[1] + o.by1 * z < 0) continue;
@@ -886,93 +975,149 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
     drawText(c, str, txt);
   }
 
-  /** The arch stands a little taller than the meet's pin (whose size follows the focus), fades in as it rises from behind the card. */
+  /**
+   * The finish line as one object. `bandPoint` is the point of the line at lateral k, s days from its near edge toward the far end
+   * (marathon: the cross line at the near edge, slid along the road tangent; track / XC: a constant-day line across the rails).
+   * It reads the road's sampled rails directly (`ptRaw`), so the line ends exactly on the road art's own edge even where the engine's
+   * fold guard (`pt`) would nudge a lateral position on a tight bend. `setBand` fixes the line's frame for the frame. The line's own quads and the gantry both go through `bandPoint`, so the posts,
+   * the beam and the line are one rigid object at any focus.
+   */
+  let bandQC = 0;
+  let bandYC = 0;
+  let bandTx = 0;
+  let bandTy = 0;
+  function setBand(qm: number) {
+    bandQC = qm + fin.yBottom;
+    bandYC = Y(bandQC);
+    if (fin.tangent) {
+      const c0 = pt(bandYC + 1, ck, tmpA);
+      const x0 = c0[0];
+      const y0 = c0[1];
+      const c1 = pt(bandYC - 1, ck, tmpB);
+      const tx = c1[0] - x0;
+      const ty = c1[1] - y0;
+      const tl = Math.hypot(tx, ty) || 1;
+      bandTx = tx / tl;
+      bandTy = ty / tl;
+    }
+  }
+  function bandPoint(k: number, s: number, out: number[]): number[] {
+    if (fin.tangent) {
+      const r = bandYC - Y(bandQC - s);
+      ptRaw(bandYC, k, out);
+      out[0] += bandTx * r;
+      out[1] += bandTy * r;
+      return out;
+    }
+    return ptRaw(Y(bandQC - s), k, out);
+  }
+
+  /** Where the gantry stands this frame (reused object): feet on the line's centre stripe, the shear that keeps the beam parallel to it, sizes in px. */
+  const gg: GantryGeom = { ax: 0, ay: 0, bx: 0, by: 0, y: 0, wx: 0, slope: 0, span: 0, h: 0, pw: 0, bd: 0 };
+  /** Fills `gg` for gantry g with the meet `qm` days ahead of the focus; false when it has no usable footprint on screen. */
+  function gantryGeom(qm: number, g: TravelGantry): boolean {
+    setBand(qm);
+    const sMid = (fin.depth * (fin.creamFrom + fin.creamTo)) / 2;
+    const a = bandPoint(g.k0, sMid, tmpA);
+    gg.ax = a[0];
+    gg.ay = a[1];
+    const b = bandPoint(g.k1, sMid, tmpB);
+    gg.bx = b[0];
+    gg.by = b[1];
+    gg.y = (gg.ay + gg.by) / 2;
+    gg.wx = gg.bx - gg.ax;
+    if (gg.wx < 2) return false;
+    gg.slope = clamp((gg.by - gg.ay) / gg.wx, -1.5, 1.5);
+    // the road's width at the line, at the road's own scale there: the unit every dimension of the structure is a fraction of
+    gg.span = (g.k1 - g.k0) * model.lateralUnit * sc(Y(bandQC - sMid));
+    gg.h = g.h * gg.span;
+    gg.pw = Math.max(1.3, g.pw * gg.span);
+    gg.bd = Math.max(3, g.beam * gg.span);
+    return true;
+  }
+
+  /** Dark ground contact under a post. */
+  const FOOT_SHADOW = '#0A0D12';
+
+  /** The finish gantry: fades in as the meet row rises out from behind the card, and up out of the fog at the far end. */
   function drawGantry(c: SkCanvas, qm: number, g: TravelGantry, gold: number) {
-    const y = Y(qm + g.y);
+    if (!gantryGeom(qm, g)) return;
+    const y = gg.y;
     if (y > 660 || y < 30) return;
     const yM = Y(qm);
-    const fy = g.fadeY ?? [240, 340];
-    // fades up out of the fog at the far end, and in as the meet row rises out from behind the card
-    const fa = clamp((fy[1] - yM) / (fy[1] - fy[0]), 0, 1) * smooth(36, 78, y);
+    const fy = g.fadeY ?? [330, 420];
+    const fa = (1 - smooth(fy[0], fy[1], yM)) * smooth(36, 78, y);
     if (fa < 0.02) return;
-    const s = sc(y);
-    const pinPx = 65 * ((40 * geo.Wq(qm)) / 52) * MEET_PIN_SCALE;
-    // the post height stays measured from the foot, so it follows the foot's own distance from the meet row
-    const hh = y - yM + pinPx + g.over + (g.banner ? g.banner.h * s : 0) + Math.max(1.2, g.pw * s) * 1.5;
     if (fa < 0.98) {
       layerPaint.setAlphaf(fa);
       c.saveLayer(layerPaint);
     } else c.save();
-    drawGantryBody(c, y, s, hh, g, gold);
+    // local frame: origin on the left foot, x along the line, y up is negative; the shear makes x-parallel lines follow the line
+    c.translate(gg.ax, gg.ay);
+    c.skew(0, gg.slope);
+    drawGantryBody(c, g, gold);
     c.restore();
   }
 
-  function drawGantryBody(c: SkCanvas, y: number, s: number, hh: number, g: TravelGantry, gold: number) {
-    const a = pt(y, g.k0, tmpA);
-    const ax = a[0];
-    const ay = a[1];
-    const b = pt(y, g.k1, tmpB);
-    const bx = b[0];
-    const by = b[1];
-    const pw = Math.max(1.2, g.pw * s);
-    const bt = pw * 1.5;
+  function drawGantryBody(c: SkCanvas, g: TravelGantry, gold: number) {
+    const { wx, h: H, pw, bd } = gg;
+    const ov = pw * 0.7;
+    const ft = Math.max(0.8, bd * 0.1);
+    const fb = Math.max(0.7, bd * 0.08);
     const body = fill(g.body);
-    c.drawRect(Skia.XYWHRect(ax - pw / 2, ay - hh, pw, hh), body);
-    c.drawRect(Skia.XYWHRect(bx - pw / 2, by - hh, pw, hh), fill(g.body));
-    // beam
-    scratch.reset();
-    scratch.moveTo(ax - pw / 2, ay - hh - bt * 0.4);
-    scratch.lineTo(bx + pw / 2, by - hh - bt * 0.4);
-    scratch.lineTo(bx + pw / 2, by - hh + bt * 0.6);
-    scratch.lineTo(ax - pw / 2, ay - hh + bt * 0.6);
-    scratch.close();
-    c.drawPath(scratch, fill(g.body));
-    const tr = Math.max(0.8, pw * 0.18);
-    scratch.reset();
-    scratch.moveTo(ax - pw / 2, ay - hh - bt * 0.4);
-    scratch.lineTo(bx + pw / 2, by - hh - bt * 0.4);
-    scratch.lineTo(bx + pw / 2, by - hh - bt * 0.4 + tr);
-    scratch.lineTo(ax - pw / 2, ay - hh - bt * 0.4 + tr);
-    scratch.close();
-    c.drawPath(scratch, fill(g.trim));
-    if (g.gold && gold > 0.02) c.drawPath(scratch, fill('#ECCB5B', gold));
-    if (g.banner) {
-      const bn = g.banner;
-      const bh = bn.h * s;
-      scratchB.reset();
-      scratchB.moveTo(ax + pw / 2, ay - hh + bt * 0.6);
-      scratchB.lineTo(bx - pw / 2, by - hh + bt * 0.6);
-      scratchB.lineTo(bx - pw / 2, by - hh + bt * 0.6 + bh);
-      scratchB.lineTo(ax + pw / 2, ay - hh + bt * 0.6 + bh);
-      scratchB.close();
-      c.drawPath(scratchB, fill(bn.fill));
-      c.drawPath(scratchB, stroke(GANTRY_EDGE, 0.9, 0.9));
-      if (bn.text) {
-        const mx = (ax + bx) / 2;
-        const my = (ay + by) / 2 - hh + bt * 0.6 + bh / 2;
-        drawFinishText(c, bn.text, mx, my, (bh * 0.62) / CAP_HEIGHT, bn.color);
-      }
+    // posts: a lit face and a shaded side, a small base plate and the contact shadow
+    for (let i = 0; i < 2; i++) {
+      const x = i === 0 ? 0 : wx;
+      c.save();
+      c.translate(x, 0);
+      c.save();
+      c.scale(1, 0.3);
+      c.drawCircle(0, 0, pw * 2.2, fill(FOOT_SHADOW, 0.45));
+      c.restore();
+      c.drawRect(Skia.XYWHRect(-pw / 2, -H, pw, H), body);
+      c.drawRect(Skia.XYWHRect(pw * 0.14, -H, pw * 0.36, H), fill('#000000', 0.3));
+      c.drawRect(Skia.XYWHRect(-pw * 0.95, -pw * 0.5, pw * 1.9, pw * 0.5), body);
+      c.restore();
     }
-    if (g.clock) {
-      const ck2 = g.clock;
-      const p = pt(y, ck2.k, tmpA);
-      const u = (p[0] - ax) / (bx - ax || 1);
-      const w = ck2.w * s;
-      const h = ck2.h * s;
-      if (ck2.onTop) {
-        // standing on the beam: two short feet, the display above them
-        const base = ay + (by - ay) * u - hh - bt * 0.4;
-        const feet = pw / 3;
-        c.drawRect(Skia.XYWHRect(p[0] - w * 0.38, base - feet, pw * 0.23, feet), fill(g.body));
-        c.drawRect(Skia.XYWHRect(p[0] + w * 0.38 - pw * 0.23, base - feet, pw * 0.23, feet), fill(g.body));
-        c.drawRect(Skia.XYWHRect(p[0] - w / 2 - pw * 0.13, base - feet - h - pw * 0.13, w + pw * 0.27, h + pw * 0.27), fill(g.body));
-        c.drawRect(Skia.XYWHRect(p[0] - w / 2, base - feet - h, w, h), fill(ck2.fill));
-        drawFinishText(c, ck2.text, p[0], base - feet - h / 2, (h * 0.56) / CAP_HEIGHT, ck2.color);
-      } else {
-        const top = ay + (by - ay) * u - hh + bt * 0.6 + (g.banner ? g.banner.h * s : 0);
-        c.drawRect(Skia.XYWHRect(p[0] - w / 2, top + pw * 0.25, w, h), fill(ck2.fill));
-        drawFinishText(c, ck2.text, p[0], top + pw * 0.25 + h / 2, (h * 0.5) / CAP_HEIGHT, ck2.color);
-        c.drawRect(Skia.XYWHRect(p[0] - pw * 0.07, top, pw * 0.14, pw * 0.25), fill(g.body));
+    // beam: a single box beam, light top flange (gold on the approach), dark face, slim lower flange
+    const bx0 = -ov;
+    const bw = wx + 2 * ov;
+    c.drawRect(Skia.XYWHRect(bx0, -H, bw, bd), fill(g.face));
+    c.drawRect(Skia.XYWHRect(bx0, -H + bd - fb, bw, fb), body);
+    c.drawRect(Skia.XYWHRect(bx0, -H, bw, ft), fill(g.trim));
+    if (g.gold && gold > 0.02) c.drawRect(Skia.XYWHRect(bx0, -H, bw, ft), fill('#ECCB5B', gold));
+    c.drawRect(Skia.XYWHRect(bx0, -H, bw, bd), stroke(GANTRY_EDGE, 0.9, 0.8));
+    // lettering, centred over the road
+    const inner = bd - ft - fb;
+    const cy = -H + ft + inner / 2;
+    const cap = inner * 0.58;
+    const ta = smooth(2.2, 4.6, cap);
+    if (ta > 0.02) drawBlockText(c, g.text, wx / 2, cy, cap, g.textColor, ta);
+    // timing clock
+    const ck2 = g.clock;
+    if (ck2) {
+      let ph = ck2.h * gg.span;
+      let cx = wx / 2;
+      let top = -H - ph;
+      let fit = true;
+      if (!ck2.top) {
+        ph = Math.min(ph, inner * 0.82);
+        const ccap = ph * 0.58;
+        const cw = thinWidth(ck2.text, ccap) + ph * 0.7;
+        const x1 = wx - pw / 2 - ph * 0.35;
+        cx = x1 - cw / 2;
+        top = cy - ph / 2;
+        fit = cx - cw / 2 > wx / 2 + (blockWidth(g.text) * cap) / 2 + ph * 0.35;
+      }
+      const ccap = ph * 0.58;
+      if (fit && ccap >= 1.6) {
+        const cw = thinWidth(ck2.text, ccap) + ph * 0.7;
+        if (ck2.top) {
+          const m = Math.max(0.8, ph * 0.08);
+          c.drawRect(Skia.XYWHRect(cx - cw / 2 - m, top - m, cw + 2 * m, ph + m), body);
+        }
+        c.drawRect(Skia.XYWHRect(cx - cw / 2, top, cw, ph), fill(ck2.fill));
+        drawFinishText(c, ck2.text, cx, top + ph / 2, ccap / CAP_HEIGHT, ck2.color);
       }
     }
   }
@@ -983,49 +1128,18 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
     const yC = Y(qC);
     // entirely below the sampled road, or above its far end: nothing to draw (and never a clamped sliver)
     if (yC > ROW_MAX - 4 || Y(qC - fin.depth) < ROW_MIN) return;
-    // s = distance from the near edge, in days toward the far end; rows back from the edge: Y(qC) - Y(qC - s)
+    // s = distance from the near edge, in days toward the far end (the same line the gantry stands on: see bandPoint)
+    setBand(qm);
     const quad = (k0: number, k1: number, s0: number, s1: number) => {
-      if (fin.tangent) {
-        const c0 = pt(yC + 1, ck, tmpA);
-        const x0 = c0[0];
-        const y0 = c0[1];
-        const c1 = pt(yC - 1, ck, tmpB);
-        let tx = c1[0] - x0;
-        let ty = c1[1] - y0;
-        const tl = Math.hypot(tx, ty) || 1;
-        tx /= tl;
-        ty /= tl;
-        const r0 = yC - Y(qC - s0);
-        const r1 = yC - Y(qC - s1);
-        const a = pt(yC, k0, tmpA);
-        const ax = a[0];
-        const ay = a[1];
-        const b = pt(yC, k1, tmpB);
-        scratch.reset();
-        scratch.moveTo(ax + tx * r0, ay + ty * r0);
-        scratch.lineTo(b[0] + tx * r0, b[1] + ty * r0);
-        scratch.lineTo(b[0] + tx * r1, b[1] + ty * r1);
-        scratch.lineTo(ax + tx * r1, ay + ty * r1);
-        scratch.close();
-        return scratch;
-      }
-      const ya = Y(qC - s0);
-      const yb = Y(qC - s1);
-      const a0 = pt(ya, k0, tmpA);
-      const ax = a0[0];
-      const ay = a0[1];
-      const b0 = pt(ya, k1, tmpB);
-      const bx = b0[0];
-      const by = b0[1];
-      const b1 = pt(yb, k1, tmpC);
-      const bx1 = b1[0];
-      const by1 = b1[1];
-      const a1 = pt(yb, k0, tmpA);
       scratch.reset();
-      scratch.moveTo(ax, ay);
-      scratch.lineTo(bx, by);
-      scratch.lineTo(bx1, by1);
-      scratch.lineTo(a1[0], a1[1]);
+      let p = bandPoint(k0, s0, tmpA);
+      scratch.moveTo(p[0], p[1]);
+      p = bandPoint(k1, s0, tmpB);
+      scratch.lineTo(p[0], p[1]);
+      p = bandPoint(k1, s1, tmpB);
+      scratch.lineTo(p[0], p[1]);
+      p = bandPoint(k0, s1, tmpA);
+      scratch.lineTo(p[0], p[1]);
       scratch.close();
       return scratch;
     };
@@ -1047,13 +1161,13 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
           const s0 = cs + j * ds;
           const ya = Y(qC - s0);
           const yb = Y(qC - s0 - ds);
-          const q0 = pt(ya, k0, tmpA);
+          const q0 = ptRaw(ya, k0, tmpA);
           tgt.moveTo(q0[0], q0[1]);
-          const q1 = pt(ya, k0 + dk, tmpA);
+          const q1 = ptRaw(ya, k0 + dk, tmpA);
           tgt.lineTo(q1[0], q1[1]);
-          const q2 = pt(yb, k0 + dk, tmpA);
+          const q2 = ptRaw(yb, k0 + dk, tmpA);
           tgt.lineTo(q2[0], q2[1]);
-          const q3 = pt(yb, k0, tmpA);
+          const q3 = ptRaw(yb, k0, tmpA);
           tgt.lineTo(q3[0], q3[1]);
           tgt.close();
         }
@@ -1108,8 +1222,15 @@ export function createWorld(S: SkiaModule, geo: Geometry, assets: Assets): World
     return out;
   };
 
+  const gantry = (f: number, tl: Timeline): GantryGeom | null => {
+    const g = fin.gantries?.[0];
+    if (tl.meet == null || !g || !gantryGeom(tl.meet - f, g)) return null;
+    return { ...gg };
+  };
+
   return {
     draw,
+    gantry,
     finish: (f, tl) => (tl.meet == null ? null : { yM: Y(tl.meet - f) }),
     probe,
   };

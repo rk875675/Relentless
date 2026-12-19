@@ -43,7 +43,7 @@ export function finishToDays(fin) {
   });
   out.under = (fin.under ?? []).map(s => ({ ...s, yOff: D(s.yOff) }));
   out.over = (fin.over ?? []).map(s => ({ ...s, yOff: D(s.yOff) }));
-  out.gantries = (fin.gantries ?? []).map(g => ({ ...g, y: D(g.y) }));
+  out.gantries = fin.gantries ?? [];     // (the gantry stands on the finish line itself: no distance of its own)
   return { fin: out, dmin };
 }
 

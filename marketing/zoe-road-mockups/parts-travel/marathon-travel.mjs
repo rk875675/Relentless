@@ -174,10 +174,12 @@ export function build() {
   [[40, -1.28, 0], [120, -1.3, 2], [210, -1.3, 1], [300, -1.3, 0], [400, -1.3, 2]].forEach(([y, k, c2]) => under.push(FY(y, k, crowd[c2])));
   over.sort((a, b) => a.yOff - b.yOff);
   under.sort((a, b) => a.yOff - b.yOff);
+  // the finish gantry stands on the line's own ends (the road edges, k +-1) at the line's centre stripe; sizes are fractions of the
+  // road's width there (height 1.3 road widths, a slim box beam carrying the lettering, the clock on top of it)
   const gantries = [{
-    k0: -1.0, k1: 1.0, y: 9, over: 12, pw: 6, body: '#4A566C', trim: C.cream,
-    banner: { h: 34, fill: '#1B2230', text: 'FINISH', color: C.cream },
-    clock: { k: -0.55, w: 78, h: 26, text: '3:58:41', color: C.goldLight, fill: '#10141B', onTop: true },
+    k0: -1.0, k1: 1.0, h: 1.3, beam: 0.2, pw: 0.032, body: '#5C6882', trim: '#C9C3B2', face: '#1A2232',
+    text: 'FINISH', textColor: C.cream,
+    clock: { text: '3:58:41', color: C.goldLight, fill: '#10141B', h: 0.14, top: true },
     gold: true,
   }];
 
@@ -195,7 +197,7 @@ export function build() {
     progress: null,
     sprites, props,
     glints: { count: 22, row: 200, period: 11, shiftStep: 0.5, color: '#2C4E6E', alpha: 0.7, k0: 1.75, kSpan: 2.6 },
-    finish: { k0: -0.9, k1: 0.9, yBottom: 17, depth: 15, tangent: true, creamFrom: 0.28, creamTo: 0.72, clipK: 1.9, gold: C.gold, cream: C.cream, ground, under, over, gantries },
+    finish: { k0: -1.0, k1: 1.0, yBottom: 17, depth: 15, tangent: false, creamFrom: 0.28, creamTo: 0.72, clipK: 1.9, gold: C.gold, cream: C.cream, ground, under, over, gantries },
     // fixed distances in days (prototype): props/marks stop after the meet, the finish chip shows from this far
     statics,
     meta: { endMarkPad: 0.35 },
