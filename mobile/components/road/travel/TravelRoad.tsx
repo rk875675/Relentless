@@ -25,6 +25,7 @@ import {
 } from 'react';
 import {
   Animated,
+  AppState,
   Easing,
   type GestureResponderEvent,
   type LayoutChangeEvent,
@@ -175,36 +176,36 @@ function StaticFallback({ road, onAddMeet, onFocusDay, children }: Props) {
 }
 
 /**
- * Road Home's fixed full-screen area: fills its parent and clips. The stage inside keeps the scene's own layout (card
- * docked at CARD_TOP); on a short screen it is lifted just enough that the docked card still ends inside the area.
+ * Road Home's fixed full-screen area: fills its parent and clips. The stage (the scene) is pinned to the area's top and
+ * sized from the screen width only; on a short screen the scene's bottom is cropped, never its top.
  */
 function FillArea({
   children,
+  dock,
+  dockTop = 0,
   overlay,
   rootRef,
   panHandlers,
   topRef,
   onSize,
-  onStageTop,
 }: {
   children: ReactNode;
+  /** The docked card (laid out over the scene's bottom, outside the stage). */
+  dock?: ReactNode;
+  /** Where the dock's top rests (px from the area's top) when the card is short enough. */
+  dockTop?: number;
   overlay?: ReactNode;
   rootRef?: Ref<View>;
   panHandlers?: PanResponderInstance['panHandlers'];
-  /** Written with the stage's current top offset (px, <= 0) each render, for hit testing. */
+  /** Written with the stage's top offset (px; always 0) each render, for hit testing. */
   topRef?: { current: number };
   onSize?: (width: number, height: number) => void;
-  /** Called when the stage's top offset (px, <= 0) changes. */
-  onStageTop?: (top: number) => void;
 }) {
   const [h, setH] = useState(0);
-  const [stageH, setStageH] = useState(0);
-  const ready = h > 0 && stageH > 0;
-  const top = ready ? Math.min(0, h - stageH) : 0;
+  const ready = h > 0;
+  // The scene is pinned to the area's top edge, always: its position never depends on the docked card.
+  const top = 0;
   if (topRef) topRef.current = top;
-  useEffect(() => {
-    onStageTop?.(top);
-  }, [top, onStageTop]);
   return (
     <View
       ref={rootRef}
@@ -217,16 +218,15 @@ function FillArea({
       }}
       {...panHandlers}
     >
-      <View
-        onLayout={(e) => {
-          // ratchet: the docked card changes height between days, and the scene must not jump when it does
-          const sh = Math.round(e.nativeEvent.layout.height);
-          setStageH((prev) => Math.max(prev, sh));
-        }}
-        style={[styles.stage, { top, opacity: ready ? 1 : 0 }]}
-      >
-        {children}
-      </View>
+      <View style={[styles.stage, { top, opacity: ready ? 1 : 0 }]}>{children}</View>
+      {dock ? (
+        // The card overlays the scene's bottom. Its top rests at dockTop; a taller card (or a short screen) shrinks the
+        // spacer so the card ends at the area's bottom edge and covers more of the scene. The scene itself never moves.
+        <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { opacity: ready ? 1 : 0 }]}>
+          <View pointerEvents="none" style={{ height: dockTop, flexShrink: 1 }} />
+          <View style={[styles.dock, { marginHorizontal: CARD_SIDE_INSET }]}>{dock}</View>
+        </View>
+      ) : null}
       {overlay}
     </View>
   );
@@ -556,7 +556,6 @@ function SkiaTravelRoad({
   const win = useWindowDimensions();
   const [measured, setMeasured] = useState<number | null>(null);
   const [areaH, setAreaH] = useState(0);
-  const [stageTop, setStageTop] = useState(0);
   const width = widthProp ?? measured ?? win.width;
   const k = width / SCENE_W;
   const sceneH = Math.round(SCENE_H * k);
@@ -681,7 +680,9 @@ function SkiaTravelRoad({
   layoutRef.current = layout;
   const framesRef = useRef<StopFrame[]>([]);
 
-  const gesture = useRef({ startPos: 0, t0: 0, pageX: 0, pageY: 0, samples: [] as { t: number; y: number }[] });
+  // `active`: a single-finger drag is driving the road. A second finger (pinch/zoom) ends it; `multi` then ignores the
+  // rest of that touch sequence (the pan centroid of two fingers is not a drag).
+  const gesture = useRef({ startPos: 0, t0: 0, pageX: 0, pageY: 0, samples: [] as { t: number; y: number }[], active: false, multi: false });
 
   /** Rubber band: past either end the road still follows, but with growing resistance. */
   const rubber = (raw: number) => {
@@ -724,16 +725,41 @@ function SkiaTravelRoad({
     });
   };
 
-  const api = useRef({ release, onTapAt });
-  api.current = { release, onTapAt };
+  /** Ends any drag in progress without a fling and settles to the nearest day. Safe to call when nothing is dragging. */
+  const cancelDrag = () => {
+    const gs = gesture.current;
+    if (!gs.active) return;
+    gs.active = false;
+    gs.samples = [];
+    springTo(clamp(Math.round(posRef.current), 0, lastIdxRef.current), 0);
+  };
+
+  const api = useRef({ release, onTapAt, cancelDrag });
+  api.current = { release, onTapAt, cancelDrag };
+
+  // Backgrounded (or interrupted by a system overlay) mid-drag: no touch-end will arrive, so settle right away. On
+  // return, if the road is resting between days with nothing driving it, settle it too.
+  useEffect(() => {
+    if (controlled) return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') {
+        api.current.cancelDrag();
+      } else if (!gesture.current.active && !springing.current) {
+        const at = posRef.current;
+        const target = clamp(Math.round(at), 0, lastIdxRef.current);
+        if (Math.abs(at - target) > 0.0008) springTo(target, 0);
+      }
+    });
+    return () => sub.remove();
+  }, [controlled, springTo]);
 
   // One handler set for the whole area: taps on buttons (cards, chips) win first; a vertical drag anywhere else drives the road.
   const pan = useMemo(
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: (_e: GestureResponderEvent, g: PanResponderGestureState) =>
-          Math.abs(g.dy) > 8 && Math.abs(g.dy) > Math.abs(g.dx),
+        onMoveShouldSetPanResponder: (e: GestureResponderEvent, g: PanResponderGestureState) =>
+          g.numberActiveTouches === 1 && e.nativeEvent.touches.length <= 1 && Math.abs(g.dy) > 8 && Math.abs(g.dy) > Math.abs(g.dx),
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (e: GestureResponderEvent) => {
           stopSpring();
@@ -743,9 +769,25 @@ function SkiaTravelRoad({
           gs.pageX = e.nativeEvent.pageX;
           gs.pageY = e.nativeEvent.pageY;
           gs.samples = [];
+          gs.active = true;
+          gs.multi = false;
+        },
+        // every touch-down after the first (a pinch starting): not a drag
+        onPanResponderStart: (_e: GestureResponderEvent, g: PanResponderGestureState) => {
+          if (g.numberActiveTouches > 1) {
+            gesture.current.multi = true;
+            api.current.cancelDrag();
+          }
         },
         onPanResponderMove: (_e: GestureResponderEvent, g: PanResponderGestureState) => {
           const gs = gesture.current;
+          if (!gs.active) return;
+          if (g.numberActiveTouches > 1) {
+            // a second finger (pinch): not a drag. Drop the gesture and settle; ignore the rest of this touch sequence.
+            gs.multi = true;
+            api.current.cancelDrag();
+            return;
+          }
           const now = performance.now();
           gs.samples.push({ t: now, y: g.dy });
           while (gs.samples.length > 2 && now - gs.samples[0].t > 100) gs.samples.shift();
@@ -754,11 +796,13 @@ function SkiaTravelRoad({
         },
         onPanResponderRelease: (_e: GestureResponderEvent, g: PanResponderGestureState) => {
           const gs = gesture.current;
+          if (!gs.active) return; // already cancelled (second finger / terminate): the road has settled
+          gs.active = false;
           const tap = Math.hypot(g.dx, g.dy) < TAP_SLOP && performance.now() - gs.t0 < TAP_MS;
           api.current.release(g.dy, tap ? 0 : fingerVelocity());
           if (tap) api.current.onTapAt(gs.pageX, gs.pageY);
         },
-        onPanResponderTerminate: (_e: GestureResponderEvent, g: PanResponderGestureState) => api.current.release(g.dy, 0),
+        onPanResponderTerminate: () => api.current.cancelDrag(),
       }),
     // handlers read everything through refs; created once
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -766,9 +810,9 @@ function SkiaTravelRoad({
   );
 
   // ---- per-frame work (plain JS + one Skia picture)
-  // The docked card's top edge in scene units: normally CARD_TOP (the dock row); the measured card height, when given,
-  // can only pull it higher (a card taller than the room below the scene lifts the stage so it ends at the area's bottom).
-  const measuredCoverTop = !controlled && occludedBottom && occludedBottom > 0 && areaH > 0 ? (areaH - stageTop - occludedBottom) / k : CARD_TOP;
+  // The docked card's top edge in scene units: normally CARD_TOP (the dock row); a taller card ends at the area's bottom
+  // and covers more of the scene, so its measured height can only pull this edge higher. It never moves the scene.
+  const measuredCoverTop = !controlled && occludedBottom && occludedBottom > 0 && areaH > 0 ? (areaH - occludedBottom) / k : CARD_TOP;
   const coverTop = Math.min(CARD_TOP, Math.max(measuredCoverTop, CARD_TOP - 60));
   const meetChipOpacity = meetIdx != null ? clamp((meetIdx - f - 3.7) / 0.7, 0, 1) : 0;
   const showMeetChip = !controlled && !!meet && meetIdx != null && meetChipOpacity > 0;
@@ -875,7 +919,7 @@ function SkiaTravelRoad({
         ) : null}
       </View>
 
-      {children ? (
+      {controlled && children ? (
         <View style={[styles.dock, { marginTop: -(sceneH - CARD_TOP * k), marginHorizontal: CARD_SIDE_INSET }]}>{children}</View>
       ) : null}
     </>
@@ -891,7 +935,14 @@ function SkiaTravelRoad({
 
   // Road Home: fills the fixed screen area; one pan responder over all of it (road, cards, empty space)
   return (
-    <FillArea rootRef={rootRef} panHandlers={pan.panHandlers} topRef={stageTopRef} onSize={onAreaSize} onStageTop={setStageTop}>
+    <FillArea
+      rootRef={rootRef}
+      panHandlers={pan.panHandlers}
+      topRef={stageTopRef}
+      onSize={onAreaSize}
+      dock={children}
+      dockTop={CARD_TOP * k}
+    >
       {stage}
     </FillArea>
   );
