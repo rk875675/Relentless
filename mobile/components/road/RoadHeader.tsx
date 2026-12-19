@@ -9,11 +9,9 @@ import { colors } from '@/lib/theme';
 import { MEET_GOLD, STREAK_FLAME } from '@/lib/road/colors';
 import { useRoadHeaderStats } from '@/lib/road/use-header-stats';
 import type { ActiveRoad } from '@/lib/road/types';
-import { RScoreRing } from './RScoreRing';
-
 type Props = {
   road: ActiveRoad;
-  /** Toolkit passes its screen title; Road Home leaves it off to show the wordmark and R Score ring. */
+  /** Toolkit passes its screen title; Road Home leaves it off to show the wordmark. */
   title?: string;
 };
 
@@ -31,7 +29,6 @@ export function RoadHeader({ road, title }: Props) {
         <Text style={styles.brand} numberOfLines={1}>RELENTLESS</Text>
       )}
       <View style={styles.right}>
-        {!title && road.r_score ? <RScoreRing value={road.r_score.value} size="small" /> : null}
         <TouchableOpacity
           style={styles.pill}
           activeOpacity={0.8}

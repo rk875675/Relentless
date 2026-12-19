@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Animated,
+  Easing,
   Pressable,
   StyleSheet,
   Text,
@@ -24,6 +26,7 @@ import { Skeleton } from '@/components/Skeleton';
 import { DoneCard } from './DoneCard';
 import { RoadHeader } from './RoadHeader';
 import { RoadPushPrompt } from './RoadPushPrompt';
+import { RScoreBadge } from './RScoreBadge';
 import { FocusDayCard } from './FocusDayCard';
 import { TodayCard } from './TodayCard';
 import { WeekStrip } from './WeekStrip';
@@ -34,6 +37,13 @@ const TAB_ROW_HEIGHT = 56;
 /** The compact notice banner at the top of the road area. */
 const BANNER_H = 40;
 const BANNER_GAP = 8;
+/** The road area starts this far below the week strip (its marginTop). */
+const ROAD_AREA_GAP = 8;
+/** R Score badge: ~10 pt below the week strip, 12 pt from the right edge. */
+const BADGE_BELOW_STRIP = 10;
+const BADGE_RIGHT = 12;
+/** The travel road's "Back to today" chip sits at the same top-right spot (top 10, height 28); the badge steps below it. */
+const BACK_CHIP_CLEARANCE = 10 + 28 + 8;
 
 function RoadHomeSkeleton() {
   return (
@@ -132,6 +142,16 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
   const focusIdx = Math.max(0, Math.min(focus, road.days.length - 1));
   const focusDay = road.days[focusIdx] ?? road.today;
   const focusIsToday = focusIdx === todayIdx;
+  const [cardH, setCardH] = useState(0);
+  const badgeShift = useRef(new Animated.Value(focusIsToday ? 0 : BACK_CHIP_CLEARANCE)).current;
+  useEffect(() => {
+    Animated.timing(badgeShift, {
+      toValue: focusIsToday ? 0 : BACK_CHIP_CLEARANCE,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [focusIsToday, badgeShift]);
   const stripWeek = useMemo(() => weekFor(road, focusDay.date), [road, focusDay.date]);
   const selectDate = useCallback(
     (date: string) => {
@@ -201,15 +221,32 @@ function RoadHomeBody({ road, isTester }: { road: ActiveRoad; isTester: boolean 
           onAddMeet={() => router.push('/road-meets' as any)}
           onFocusDay={setFocus}
           topInset={banner ? BANNER_H + BANNER_GAP : 0}
+          occludedBottom={cardH}
         >
-          {!focusIsToday ? (
-            <FocusDayCard day={focusDay} when={focusIdx > todayIdx ? 'future' : 'past'} meet={road.next_meet} />
-          ) : todayDone ? (
-            <DoneCard day={road.today} quote={road.quote} onPractice={() => openLesson(true)} />
-          ) : (
-            <TodayCard day={road.today} onStart={() => openLesson(false)} />
-          )}
+          <View onLayout={(e) => setCardH(Math.round(e.nativeEvent.layout.height))}>
+            {!focusIsToday ? (
+              <FocusDayCard day={focusDay} when={focusIdx > todayIdx ? 'future' : 'past'} meet={road.next_meet} />
+            ) : todayDone ? (
+              <DoneCard day={road.today} quote={road.quote} onPractice={() => openLesson(true)} />
+            ) : (
+              <TodayCard day={road.today} onStart={() => openLesson(false)} />
+            )}
+          </View>
         </TravelRoad>
+        {road.r_score ? (
+          <Animated.View
+            pointerEvents="box-none"
+            style={[
+              styles.badge,
+              {
+                top: BADGE_BELOW_STRIP - ROAD_AREA_GAP + (banner ? BANNER_H + BANNER_GAP : 0),
+                transform: [{ translateY: badgeShift }],
+              },
+            ]}
+          >
+            <RScoreBadge value={road.r_score.value} />
+          </Animated.View>
+        ) : null}
         {banner ? (
           <TouchableOpacity
             style={styles.banner}
@@ -257,6 +294,12 @@ const styles = StyleSheet.create({
   roadArea: {
     flex: 1,
     marginTop: 8,
+  },
+  badge: {
+    position: 'absolute',
+    right: BADGE_RIGHT,
+    zIndex: 20,
+    elevation: 20,
   },
   wordmarkHold: {
     position: 'absolute',
