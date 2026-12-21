@@ -77,7 +77,7 @@ Deno.test("SetupRequest: event must be one of its group's events", () => {
   assert(!ok(SetupRequestSchema, { mode: "onboarding", answers: { ...ANSWERS, event_group: "nope" } }));
   const groups: [string, string][] = [
     ["cross_country", "6K"],
-    ["track_distance", "10,000 m"],
+    ["track_distance", "3200+"],
     ["track_distance", "Steeplechase"],
     ["marathon_beyond", "Half marathon"],
     ["marathon_beyond", "Trail"],

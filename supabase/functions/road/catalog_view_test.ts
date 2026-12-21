@@ -10,7 +10,7 @@ Deno.test("catalog: event groups are exactly the PRD lists", () => {
     {
       key: "track_distance",
       label: "Track distance",
-      events: ["800 m", "1500 m", "1600 m", "Steeplechase", "3000 m", "3200 m", "5000 m", "10,000 m"],
+      events: ["800 m", "1500 m", "1600 m", "Steeplechase", "3000 m", "3200+"],
     },
     { key: "marathon_beyond", label: "Marathon and beyond", events: ["Half marathon", "Marathon", "Ultra", "Trail"] },
     { key: "for_the_love", label: "For the love of it", events: ["Run club", "Fitness", "A first 5K", "Coming back"] },
@@ -48,5 +48,7 @@ Deno.test("catalog: every topic is in exactly one area", () => {
 Deno.test("catalog: isEventOfGroup", () => {
   assertEquals(isEventOfGroup("cross_country", "5K"), true);
   assertEquals(isEventOfGroup("cross_country", "800 m"), false);
+  assertEquals(isEventOfGroup("track_distance", "3200+"), true);
+  assertEquals(isEventOfGroup("track_distance", "5000 m"), false);
   assertEquals(isEventOfGroup("for_the_love", "Fitness"), true);
 });

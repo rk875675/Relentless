@@ -8,6 +8,7 @@
 //   clearOnboardingProgress() (which signup calls) does not wipe it.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isProductionBuild } from '../app-env';
 import { getDeviceLocalCalendarYmd } from '../device-calendar';
 import { RoadApiError, getRoad, setupRoad } from './api';
 import type {
@@ -78,6 +79,8 @@ export type RoadOnboardingProgress = {
   /** Screen id inside the flow, e.g. "event" or "eval:2". */
   screen: string;
   draft: RoadDraft;
+  /** The two areas picked on "Which are you weakest at?". Kept so Back and resume can restore that page. */
+  weak_areas?: StruggleArea[];
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -128,7 +131,10 @@ export async function loadRoadOnboarding(): Promise<RoadOnboardingProgress | nul
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed) || typeof parsed.screen !== 'string') return null;
-    return { screen: parsed.screen, draft: sanitizeDraft(parsed.draft) };
+    const weakAreas = strings(parsed.weak_areas).filter(
+      (area): area is StruggleArea => area === 'before_races' || area === 'during_races' || area === 'believing' || area === 'training_life',
+    );
+    return { screen: parsed.screen, draft: sanitizeDraft(parsed.draft), weak_areas: weakAreas };
   } catch {
     return null;
   }
@@ -140,6 +146,19 @@ export async function saveRoadOnboarding(progress: RoadOnboardingProgress): Prom
 
 export async function clearRoadOnboarding(): Promise<void> {
   await AsyncStorage.removeItem(ROAD_ONBOARDING_KEY).catch(() => {});
+}
+
+const LEGACY_TRACK_EVENTS = new Set(['3200 m', '5000 m', '10,000 m']);
+
+/** Keep a saved event only if the current catalog still offers it. Old long-track answers become 3200+. */
+export function normalizeDraftEvent(draft: RoadDraft, catalog: RoadCatalog): RoadDraft {
+  if (!draft.event_group || !draft.event) return draft;
+  const group = catalog.event_groups.find((g) => g.key === draft.event_group);
+  if (group?.events.includes(draft.event)) return draft;
+  if (draft.event_group === 'track_distance' && LEGACY_TRACK_EVENTS.has(draft.event) && group?.events.includes('3200+')) {
+    return { ...draft, event: '3200+' };
+  }
+  return { ...draft, event: null };
 }
 
 /** Draft -> API answers. Null while the required event is still unanswered. */
@@ -256,12 +275,14 @@ function loadStatus(): Promise<RoadStatusResponse> {
 }
 
 /**
- * Whether the onboarding branch screen ("What's your sport?") shows. Always true in dev-client builds
- * (docs/PRD_zoe_road.md section 1). Otherwise the server's global switch, waiting at most 2 s; false on
- * any error or timeout. A slow answer still lands in the cache for the next call.
+ * Whether the onboarding branch screen ("What's your sport?") shows. Always true in dev-client
+ * and internal preview builds, so testers can walk road onboarding while signed out
+ * (docs/PRD_zoe_road.md section 1). Production builds follow the server's global switch,
+ * waiting at most 2 s; false on any error or timeout. A slow answer still lands in the
+ * cache for the next call.
  */
 export async function roadBranchEnabled(): Promise<boolean> {
-  if (__DEV__) return true;
+  if (__DEV__ || !isProductionBuild) return true;
   try {
     const status = await Promise.race([
       loadStatus(),

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,9 +8,11 @@ type Props = {
   step: number;
   total: number;
   onBack?: () => void;
+  /** Fills the empty slot right of the bar (the road onboarding's hidden R Score). */
+  right?: ReactNode;
 };
 
-export function ProgressBar({ step, total, onBack }: Props) {
+export function ProgressBar({ step, total, onBack, right }: Props) {
   const router = useRouter();
   const pct = Math.min(Math.max(step / total, 0), 1) * 100;
   const showBack = step >= 1;
@@ -26,7 +29,7 @@ export function ProgressBar({ step, total, onBack }: Props) {
       <View style={styles.track}>
         <View style={[styles.fill, { width: `${pct}%` }]} />
       </View>
-      <View style={styles.placeholder} />
+      {right ? <View style={styles.right}>{right}</View> : <View style={styles.placeholder} />}
     </View>
   );
 }
@@ -46,6 +49,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   placeholder: { width: 28 },
+  // Fixed row height: a slightly taller child overlaps the padding instead of pushing the screen down.
+  right: { minWidth: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   track: {
     flex: 1,
     height: 3,

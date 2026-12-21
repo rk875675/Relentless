@@ -4,8 +4,8 @@ import Svg, { Circle } from 'react-native-svg';
 import { colors } from '@/lib/theme';
 
 type Props = {
-  /** R Score, 0-100. The ring fills value / 100. */
-  value: number;
+  /** R Score, 0-100. The ring fills value / 100. Null hides it: an empty ring with "?" (onboarding, before the plan). */
+  value: number | null;
 };
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
@@ -16,8 +16,8 @@ const RADIUS = (RING - STROKE) / 2;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 const CORNER = 22;
 
-function clampPct(value: number): number {
-  return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0;
+function clampPct(value: number | null): number {
+  return value !== null && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0;
 }
 
 /**
@@ -25,6 +25,7 @@ function clampPct(value: number): number {
  * soft drop shadow, faint top highlight). Fades and scales in on mount; the ring sweeps when the value changes.
  */
 export function RScoreBadge({ value }: Props) {
+  const hidden = value === null;
   const pct = clampPct(value);
   const enter = useRef(new Animated.Value(0)).current;
   const sweep = useRef(new Animated.Value(pct)).current;
@@ -65,7 +66,7 @@ export function RScoreBadge({ value }: Props) {
     <Animated.View
       style={[styles.shadow, { opacity: enter, transform: [{ scale }] }]}
       accessibilityRole="text"
-      accessibilityLabel={`R Score ${Math.round(pct)}`}
+      accessibilityLabel={hidden ? 'R Score, revealed with your plan' : `R Score ${Math.round(pct)}`}
     >
       <View style={styles.face}>
         <View pointerEvents="none" style={styles.topHighlight} />
@@ -93,7 +94,7 @@ export function RScoreBadge({ value }: Props) {
             />
           </Svg>
           <View style={[StyleSheet.absoluteFill, styles.center]}>
-            <Text style={styles.value}>{Math.round(pct)}</Text>
+            <Text style={styles.value}>{hidden ? '?' : Math.round(pct)}</Text>
           </View>
         </View>
         <Text style={styles.caption}>R SCORE</Text>

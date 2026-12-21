@@ -367,7 +367,6 @@ const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 
 const CONFETTI_COLORS = [...MAC_ORDER.map((cat) => MAC_COLORS[cat]), '#f59e0b'] as const;
 const CELEBRATE_SOUND = require('../../assets/sounds/workout-complete.wav') as number;
-const STREAK_SOUND = require('../../assets/sounds/streak-ignite.wav') as number;
 const CONFETTI_POP_SOUND = require('../../assets/sounds/confetti-pop.wav') as number;
 /** Rings render first, then the green gain grows in. Short so it lands with the trophy. */
 const RING_GAIN_DELAY_MS = 260;
@@ -997,7 +996,6 @@ export default function LessonPlayerScreen() {
   });
   // Bundled SFX, pre-decoded at mount so celebration moments play on frame 0.
   const celebratePlayer = useAudioPlayer(CELEBRATE_SOUND, { updateInterval: 1000 });
-  const streakPlayer = useAudioPlayer(STREAK_SOUND, { updateInterval: 1000 });
   const confettiPopPlayer = useAudioPlayer(CONFETTI_POP_SOUND, { updateInterval: 1000 });
 
   const playerRef = useRef(player);
@@ -1006,8 +1004,6 @@ export default function LessonPlayerScreen() {
   ambientPlayerRef.current = ambientPlayer;
   const celebratePlayerRef = useRef(celebratePlayer);
   celebratePlayerRef.current = celebratePlayer;
-  const streakPlayerRef = useRef(streakPlayer);
-  streakPlayerRef.current = streakPlayer;
   const confettiPopPlayerRef = useRef(confettiPopPlayer);
   confettiPopPlayerRef.current = confettiPopPlayer;
 
@@ -2967,12 +2963,11 @@ export default function LessonPlayerScreen() {
   useEffect(() => {
     if (phase !== 'done') return;
 
-    // Pause any lingering lesson audio synchronously, then play the chime on frame 0.
+    // Pause any lingering lesson audio synchronously.
     try { playerRef.current.pause(); } catch { /* lesson audio is done */ }
     try { ambientPlayerRef.current.pause(); } catch { /* lesson audio is done */ }
-    playBundledSfx(celebratePlayerRef.current, 0.92);
 
-    // Clean, non-overlapping haptic choreography synced to trophy -> chime peak -> ring sweep.
+    // Clean, non-overlapping haptic choreography synced to trophy -> ring sweep.
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     const hasPredictedGain = Boolean(
       doneDeltasRef.current &&
@@ -3041,7 +3036,7 @@ export default function LessonPlayerScreen() {
       entrance.stop();
       glow.stop();
     };
-  }, [phase, doneAnim1, doneAnim2, doneAnim3, doneAnim4, doneScale, trophyShockwave, glowPulse, playBundledSfx]);
+  }, [phase, doneAnim1, doneAnim2, doneAnim3, doneAnim4, doneScale, trophyShockwave, glowPulse]);
 
   useEffect(() => {
     if (phase !== 'pack_congrats') return;
@@ -3113,7 +3108,6 @@ export default function LessonPlayerScreen() {
 
     const flameTimer = setTimeout(() => {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      playBundledSfx(streakPlayerRef.current, 0.88);
     }, 80);
     const lockTimer = setTimeout(() => {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -3135,7 +3129,7 @@ export default function LessonPlayerScreen() {
       clearTimeout(lockTimer);
       entrance.stop();
     };
-  }, [phase, streakAnim1, streakAnim2, streakScale, playBundledSfx]);
+  }, [phase, streakAnim1, streakAnim2, streakScale]);
 
   // Offer until they pick a time. Dismissing the home prompt does not hide this.
   useEffect(() => {

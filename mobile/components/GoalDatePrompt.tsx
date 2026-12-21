@@ -11,7 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import { FutureDatePicker } from '@/components/FutureDatePicker';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing } from '@/lib/theme';
@@ -200,7 +200,6 @@ export default function GoalDatePrompt({
   const [details, setDetails] = useState<GoalDetails>(freshDetails);
   const [date, setDate] = useState<Date>(() => (hadUpcomingDate ? savedDate! : startOfToday()));
   const [picked, setPicked] = useState(hadUpcomingDate);
-  const [showAndroidPicker, setShowAndroidPicker] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [rating, setRating] = useState<number | null>(null);
@@ -252,13 +251,10 @@ export default function GoalDatePrompt({
     onClose();
   };
 
-  const onDateChange = (_e: DateTimePickerEvent, selected?: Date) => {
-    if (Platform.OS === 'android') setShowAndroidPicker(false);
-    if (!selected) return;
+  const onDateChange = (selected: Date) => {
     setDate(selected);
     setPicked(true);
     setSaveError('');
-    tap();
   };
 
   const cleanDetails = (): GoalDetails => ({
@@ -356,7 +352,6 @@ export default function GoalDatePrompt({
     }));
   };
 
-  const kindWord = details.kind === 'goal' ? 'goal' : 'competition';
   const stepStyle = {
     opacity: stepAnim,
     transform: [{ translateY: stepAnim.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }],
@@ -501,29 +496,12 @@ export default function GoalDatePrompt({
                       })}
                     </View>
 
-                    {Platform.OS === 'ios' ? (
-                      <DateTimePicker
-                        value={date}
-                        mode="date"
-                        display="spinner"
-                        minimumDate={startOfToday()}
-                        onChange={onDateChange}
-                        themeVariant="dark"
-                        textColor={colors.white}
-                        style={styles.picker}
-                      />
-                    ) : (
-                      <>
-                        <TouchableOpacity style={styles.androidDateBtn} onPress={() => setShowAndroidPicker(true)}>
-                          <Text style={styles.androidDateText}>
-                            {picked ? date.toLocaleDateString() : `Pick your ${kindWord} date`}
-                          </Text>
-                        </TouchableOpacity>
-                        {showAndroidPicker && (
-                          <DateTimePicker value={date} mode="date" minimumDate={startOfToday()} onChange={onDateChange} />
-                        )}
-                      </>
-                    )}
+                    <FutureDatePicker
+                      value={date}
+                      minimumDate={startOfToday()}
+                      showSelection={picked}
+                      onChange={onDateChange}
+                    />
 
                     <Text style={[styles.daysOut, !picked && { opacity: 0 }]}>{daysLabel(daysOut(date))}</Text>
                     {saveError ? <Text style={styles.error}>{saveError}</Text> : null}
@@ -753,18 +731,6 @@ const styles = StyleSheet.create({
   },
   kindChip: { flex: 1, paddingVertical: 11 },
   chipText: { fontSize: 14, fontWeight: '700', color: colors.textSecondary },
-  picker: { width: '100%', height: 170 },
-  androidDateBtn: {
-    width: '100%',
-    marginTop: spacing.md,
-    paddingVertical: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceLight,
-    alignItems: 'center',
-  },
-  androidDateText: { fontSize: 16, color: colors.textPrimary, fontWeight: '600' },
   daysOut: {
     fontSize: 15,
     fontWeight: '800',

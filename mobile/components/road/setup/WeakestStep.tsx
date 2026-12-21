@@ -17,8 +17,8 @@ export const MAX_WEAK_TOPICS = 3;
 export function WeakestStep({ areas, selected, onToggle, onContinue }: Props) {
   return (
     <StepLayout
-title="Which of these are you weakest at?"
-        subtitle="Pick up to 3"
+      title="Which of these are you weakest at?"
+      subtitle="Pick up to 3"
       footer={<PrimaryButton label="Continue" onPress={onContinue} />}
     >
       {areas

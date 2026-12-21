@@ -188,11 +188,13 @@ async function handleList(
 ): Promise<Response> {
   let query = supabase
     .from("programs")
-    .select("id, title, sport, coach_id, cover_image, preview_user_id, production_ready")
+    .select("id, title, sport, coach_id, cover_image, preview_user_id, preview_user_ids, production_ready")
     .eq("published", true);
   if (!includeActive) query = query.neq("id", activeProgramId);
   if (!isDev) {
-    query = query.or(`production_ready.eq.true,preview_user_id.eq.${userId}`);
+    query = query.or(
+      `production_ready.eq.true,preview_user_id.eq.${userId},preview_user_ids.cs.{${userId}}`,
+    );
   }
 
   const { data: programRows, error } = await query.order("created_at", {
@@ -205,11 +207,17 @@ async function handleList(
   // accounts. Dev accounts keep seeing a live locked pack. An unpublished
   // pack named to one account is hidden from every other account.
   const programs = (programRows ?? []).filter(
-    (p: { preview_user_id?: string | null; production_ready?: boolean }) => {
-      if (previewLockedOut(p.preview_user_id, userId, isDev)) return false;
+    (p: {
+      preview_user_id?: string | null;
+      preview_user_ids?: string[] | null;
+      production_ready?: boolean;
+    }) => {
+      if (previewLockedOut(p.preview_user_id, userId, isDev, p.preview_user_ids)) {
+        return false;
+      }
       if (
         p.production_ready === false &&
-        !canSeeUnreleased(p.preview_user_id, userId, isDev)
+        !canSeeUnreleased(p.preview_user_id, userId, isDev, p.preview_user_ids)
       ) {
         return false;
       }
@@ -426,6 +434,8 @@ async function handleList(
             total_days: packTotal,
           }
           : {}),
+        review_only: Array.isArray(p.preview_user_ids) &&
+          (p.preview_user_ids as string[]).length > 0,
       };
     }),
   );
@@ -452,7 +462,7 @@ async function handleDetail(
 
   const { data: program, error: progErr } = await supabase
     .from("programs")
-    .select("id, title, sport, coach_id, cover_image, published, production_ready, preview_user_id")
+    .select("id, title, sport, coach_id, cover_image, published, production_ready, preview_user_id, preview_user_ids")
     .eq("id", parsed.data)
     .maybeSingle();
 
@@ -460,10 +470,14 @@ async function handleDetail(
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
   const detailPreviewUserId = program.preview_user_id as string | null;
-  if (previewLockedOut(detailPreviewUserId, userId, isDev)) {
+  const detailPreviewUserIds = (program.preview_user_ids as string[] | null) ?? null;
+  if (previewLockedOut(detailPreviewUserId, userId, isDev, detailPreviewUserIds)) {
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
-  if (!canSeeUnreleased(detailPreviewUserId, userId, isDev) && program.production_ready !== true) {
+  if (
+    !canSeeUnreleased(detailPreviewUserId, userId, isDev, detailPreviewUserIds) &&
+    program.production_ready !== true
+  ) {
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
 
@@ -530,7 +544,7 @@ async function handleDetail(
       .select("id, title, duration_seconds")
       .in("id", schedLessonIds.length > 0 ? schedLessonIds : ["00000000-0000-0000-0000-000000000000"])
       .eq("published", true);
-    if (!canSeeUnreleased(detailPreviewUserId, userId, isDev)) {
+    if (!canSeeUnreleased(detailPreviewUserId, userId, isDev, detailPreviewUserIds)) {
       lessonsQuery = lessonsQuery.eq("production_ready", true);
     }
     const { data: metaRows } = await lessonsQuery;
@@ -559,7 +573,7 @@ async function handleDetail(
       .eq("program_id", parsed.data)
       .eq("published", true)
       .order("sequence", { ascending: true });
-    if (!canSeeUnreleased(detailPreviewUserId, userId, isDev)) {
+    if (!canSeeUnreleased(detailPreviewUserId, userId, isDev, detailPreviewUserIds)) {
       lessonsQuery = lessonsQuery.eq("production_ready", true);
     }
     const { data: rows } = await lessonsQuery;
@@ -598,13 +612,17 @@ async function handleDetail(
   // completion row the pack counts as completed. The client de-emphasizes the
   // badge while the pack is actively being redone.
   const packCompleted = finalLessonId != null && completedSet.has(finalLessonId);
+  // Review-only packs are for internal walkthroughs: every lesson stays
+  // tappable so reviewers can open any day. completed_count stays real.
+  const reviewOnly = Array.isArray(detailPreviewUserIds) &&
+    detailPreviewUserIds.length > 0;
 
   const lessons = lessonRows.map((l) => ({
     id: l.id,
     title: l.title,
     duration_seconds: l.duration_seconds,
     day: l.day,
-    completed: completedSet.has(l.id),
+    completed: reviewOnly || completedSet.has(l.id),
     is_current: isActiveProgram && typeof currentDay === "number" && l.day === currentDay,
   }));
 
@@ -623,6 +641,7 @@ async function handleDetail(
       total_days: totalDays,
       completed: packCompleted,
       completed_count: completedCount,
+      review_only: reviewOnly,
       lessons,
     },
     requestId,
@@ -659,7 +678,7 @@ async function handleSelect(
   // Validate the target program is servable to this user.
   const { data: program } = await supabase
     .from("programs")
-    .select("id, published, production_ready, title, program_key, coach_id, preview_user_id")
+    .select("id, published, production_ready, title, program_key, coach_id, preview_user_id, preview_user_ids")
     .eq("id", program_id)
     .maybeSingle();
 
@@ -667,10 +686,14 @@ async function handleSelect(
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
   const selectPreviewUserId = program.preview_user_id as string | null;
-  if (previewLockedOut(selectPreviewUserId, userId, isDev)) {
+  const selectPreviewUserIds = (program.preview_user_ids as string[] | null) ?? null;
+  if (previewLockedOut(selectPreviewUserId, userId, isDev, selectPreviewUserIds)) {
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
-  if (!canSeeUnreleased(selectPreviewUserId, userId, isDev) && program.production_ready !== true) {
+  if (
+    !canSeeUnreleased(selectPreviewUserId, userId, isDev, selectPreviewUserIds) &&
+    program.production_ready !== true
+  ) {
     return errorResponse(404, "NOT_FOUND", "Program not found", requestId);
   }
 

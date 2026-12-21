@@ -32,22 +32,24 @@ Then a new branch screen, **What's your sport?**:
 - "Distance running" → the road onboarding below.
 - "Other" → today's flow continues unchanged (MAC teaser, Grant, sport selection, paywall).
 
-Every road question page matches today's intake: vertically centered, fixed in place (no scrolling or bounce on a normal phone), a Continue button, the same transitions.
+Every road question page matches today's intake: vertically centered, fixed in place (no scrolling or bounce on a normal phone), a Continue button, the same transitions. Answers stay selected when swiping back or forward, and leaving onboarding returns to the last page with those answers. Swipe right goes back; swipe left goes forward once the page's Continue is available.
 
 Road onboarding (Zoe first):
-1. **Meet Zoe** (mockup): photo, "Zoe Frank", rows Degree, Running, From. Button "Start this road". A row is hidden until Zoe supplies its value (the values are a typed constant in `MeetZoeStep.tsx`; filling one in makes the row appear).
-2. **What do you run?** (mockup): four groups that expand into sub-events, one selection.
+1. **Meet Zoe** (mockup): photo, "Zoe Frank", rows Degree "Degree", Running "Running background", From "Personal detail". Button "Start this road". The row values stay placeholders until Zoe supplies them.
+2. **What do you run?**: four groups, then that group's events on the same page. Picking a group replaces the group tiles with its events (short slide). Back returns to the groups. On the groups beat, tapping the selected group unselects it. One selection.
    - Cross country: 5K, 6K, 8K, 10K
-   - Track distance: 800 m, 1500 m, 1600 m, Steeplechase, 3000 m, 3200 m, 5000 m, 10,000 m (mockup)
+   - Track distance: 800 m, 1500 m, 1600 m, Steeplechase, 3000 m, 3200+
    - Marathon and beyond: Half marathon, Marathon, Ultra, Trail
    - For the love of it: Run club, Fitness, A first 5K, Coming back
    - **Default (review)**: sub-events for the three groups other than Track distance come from the handoff brief, not the final mockup.
-3. **Quick intake**, one question per page: "What level?" (High school / College / Adult); "Are you healthy right now?" (Healthy / Injured / coming back). Onboarding then asks two R Score questions (`refocus_mid_run`, `do_the_work`) as normal question pages in the same layout, with text and options from the server catalog; the other two R Score questions are pop-ups (step 6).
-4. **Performance profile**: "Where is it hardest for you?" (one of the 4 areas, shown as Before races, During races, Confidence, Training) → "Which sounds most like you?" (pick 1–2 of Zoe's phrases for that area; adults never see the balance line) → "Which are you weakest at?" (pick exactly 2 areas) → "Which of these are you weakest at?" (up to 3 topics from those two areas, can be left empty; each weak topic moves ahead in Zoe's order).
-5. **Meets & races** (mockup): list, "Add a meet or race", Continue, "Skip for now". Add form: kind (Meet/race or Time trial), date (required), name (optional).
+   - `3200+` is the track catch-all for 3200 m and longer track races. The engine treats it as `3200m`. Older stored answers `3200 m`, `5000 m`, and `10,000 m` still map as before.
+   - Onboarding then shows **Meet your R Score**: a large ring fills, drains and swings while its number follows, then the number fades to "?" while the ring keeps moving and eases to a stop at halfway (one short line: how ready your head is to race, and that they'll see theirs with the plan). From the next screen until the plan, a larger "?" R Score ring sits top right under the progress bar; it stays partly filled and changes to a different partial amount after each R Score question (never the score), and the "?" circles every few seconds. The first meet shows the same "?" in Road Home's badge spot. The plan reveals the number.
+3. **Quick intake**, one question per page: "What level?" (High school / College / Adult); "Are you healthy right now?" (Healthy / Injured / coming back). Onboarding then asks two R Score questions (`refocus_mid_run`, `do_the_work`) as normal question pages in the same layout, with text and options from the server catalog; the other two R Score questions are pop-ups (step 6). Between the two pages, **Sound familiar?** shows Zoe's phrases as an iMessage-style thread (gray and blue bubbles, one per race moment, the moment on the same side as its bubble; phrases looked up in the catalog by topic; each bubble lands with a light haptic); after them, **the endurance study**: header "Your head quits before your legs do", two bars (fresh mind 12:34, mentally drained 10:40, the bars start at 8:00 with an axis break, the gap marked "15% sooner"), one caption line and the source (Marcora, Staiano & Manning 2009, Journal of Applied Physiology: the same 16 cyclists, the same test twice).
+4. **Performance profile**: "Where is it hardest for you?" (one of the 4 areas, shown as four tiles — Before races, During races, Confidence, Training — each with one of Zoe's phrases) → "Which sounds most like you?" (pick 1–2 of Zoe's phrases for that area; adults never see the balance line) → onboarding: **Here's what changes** (each picked phrase as their own gray message that gets struck out, then what changes and two lessons from its topic on Zoe's v1 sheet) → "Which are you weakest at?" (pick exactly 2 areas) → "Which of these are you weakest at?" (up to 3 topics from those two areas, can be left empty; each weak topic moves ahead in Zoe's order).
+5. **Meets & races** (mockup): list, "Add a meet or race", Continue, "Skip for now". Add form: kind (Meet/race or Time trial), date (required), name (optional). Once a meet is added, a road card sits above the list: the same road image as the plan (their course, Day 1, the next lessons and the meet), the days to the first meet, and a strip from today with a flag per meet.
 6. **Personalizing your road**: progress rows modeled on the Bytepal reference; two R Score questions (`hard_feelings_stay` on row 2, `after_bad_race` on row 4; Section 6) appear as pop-up interrupts, with a calm row between them. The trust line sits about 36 pt under the last row and the Relentless mark anchors the bottom. Migrated and switched modes ask none of the four R Score questions.
-7. **First-meet zoom** (only if a meet or time trial was added): the athlete's own course scene opens zoomed in on the first meet ("This is your first meet" placeholder), calibrates, then pulls back. Skipped when there are no meets.
-8. **Here's your plan**, result first: "R Score X → Y by <first meet date>" with a projected-progress chart (the app's real lesson scoring, assuming a lesson every day), then cards for the road, focus, race week, every week, and fit. Copy is placeholder. Continue → today's paywall.
+7. **First meet** (only if a meet or time trial was added): laid out like Road Home on the athlete's own course (scene full width, the meet card docked over its bottom edge, the R Score badge top right; in onboarding the badge shows "?"). The card shows the meet ("This is your first meet" placeholder), the road travels from the meet back to Day 1, then Continue turns on. Without Skia the static scene shows the landed state. Skipped when there are no meets.
+8. **Your road is ready** (the plan), result first: a large "Your road is ready" title; under it the R Score reveal as the subheader: the ring holds "?" for a beat, then sweeps to today's score with the number counting up and a fainter arc to the projected score, next to "R Score X → Y" and "by <first meet date> · <meet>". Then: the projected-progress chart (the app's real lesson scoring, assuming a lesson every day; the line runs through 7 evenly spaced days of the projection) with the gain as a pill; the athlete's own road as Road Home will show it (Day 1, the next lessons and the meet on their course) with "<n> days to <meet>" and Day 1 / minutes a day / race week facts; **Built for you** with the event as the large line, Level and Hardest area side by side, and each focus topic as its own bar, each a different color, Now from that topic's related R Score answer or part, Prediction high and between 80 and 99; **Race week, covered** as a timeline ending on the meet; **Every week** as four days of the Road Home week strip starting today, with "A new lesson every day" under it; **Coming up** with the first three lessons on the road; and (onboarding) **From runners who race like you**: three of the onboarding testimonials, led by the runner closest to their event (the 400 m runner is left out). Copy is placeholder. Continue → today's paywall.
 9. Paywall and signup are today's screens, untouched. After signup the road answers are sent to the server (same pattern as Grant's journal answer today) and the athlete lands on the Road.
 
 Stored on the server after signup: everything above. `profiles.sport` is set to "Distance running · <event>" (**Default (review)**).
@@ -91,7 +93,7 @@ After Day 1's lesson: a short **Finish your road** step asks hard-workout days, 
 ## 6. R Score
 
 - One ring replaces the three MAC rings for road users. R Score = (Mindfulness + Acceptance + Commitment) / 3, shown 0–100 (each part is worth up to ~33). MAC scoring itself is unchanged on the server.
-- Shown on: Here's your plan, the Road header, Profile, and the lesson-complete celebration.
+- Shown on: Here's your plan, the first-meet screen (Road Home's badge), the Road header, Profile, and the lesson-complete celebration.
 - Onboarding R Score questions and their scoring are an AI draft for Rahul to evaluate: `docs/zoe_road_r_score_draft.md`. Original questions modeled on published Mindfulness/Acceptance/Commitment scales, not copied from them. For brand-new accounts the server sets the starting M/A/C from those answers; everyone else keeps their earned scores.
 - Mock lessons carry all three MAC tags so the R Score moves while testing.
 
@@ -170,7 +172,7 @@ Each phase ends with a commit and a push.
 
 ## Copy still to approve
 
-These strings used to be shown in square brackets (the marker for unapproved copy). The brackets are removed from the screens; the wording is unchanged and still needs approval. `{x}` is a filled-in value.
+Every string below is placeholder copy that still needs approval. None of it is marked on screen (brackets were removed), including the Meet Zoe bio rows (Degree, Running background, Personal detail) and the draft R Score questions while `eval_version` is `draft-*`. `{x}` is a filled-in value.
 
 `mobile/components/road/setup/PersonalizingStep.tsx`
 - Personalizing your road
@@ -186,29 +188,35 @@ These strings used to be shown in square brackets (the marker for unapproved cop
 - {n} day(s) to your first meet
 - Your answers
 
-`mobile/components/road/setup/PlanStep.tsx`
+`mobile/components/road/setup/PlanStep.tsx` (and `plan/ScoreReveal.tsx`)
 - Start my road
 - Start this road
 - Your road is ready (loaded and error states)
+- R Score {x} → {y}
+- by {date} · {meet}
 - Projected R Score
-- Your race week starts {date}
-- One lesson a day, about {n} min
-- Built around {meet}
-- Built for your next 7 days
-- Your road
-- to {meet}
-- One lesson a day, starting today
-- Your focus
-- Your hardest area
-- Race week
+- With one lesson every day
+- {n} day(s) to {meet}
+- Your road starts today
+- Day 1 is today
+- About {n} min a day
+- Race week starts {date}
+- Built for you
+- {Level} runner
+- Level
+- Hardest area
+- Now
+- Prediction
+- Race week, covered
 - Written for the days around {meet}
 - Every week
-- Key Workout Plan is on Tuesday until you pick your hard days
-- A plan that suits your needs
-- Built for {event}
-- For {level} runners
-- Starts with {topic}, your pick
-- Around {meet}
+- A new lesson every day
+- Coming up
+
+`mobile/components/road/setup/ScoreIntroStep.tsx`
+- Meet your R Score
+- R SCORE
+- How ready your head is to race. You'll see yours with your plan.
 
 `mobile/components/road/setup/ZoomStep.tsx`
 - today
@@ -218,6 +226,31 @@ These strings used to be shown in square brackets (the marker for unapproved cop
 - This is your first meet
 - Calibrating your road…
 - Your road to {meet} is set
+
+`mobile/components/road/setup/PainStep.tsx`
+- Sound familiar?
+- The night before / On the line / Mid-race / The last stretch / After
+- More miles won't fix these. Every one of them can be trained.
+
+`mobile/components/road/setup/StudyStep.tsx`
+- Your head quits before your legs do
+- Fresh mind / Mentally drained
+- 15% sooner
+- Time until exhaustion, same test
+- Same 16 cyclists. Same test. Only their mind changed.
+- Marcora et al., Journal of Applied Physiology, 2009
+
+`mobile/components/road/setup/GainStep.tsx`
+- Here's what changes
+- One outcome line per topic (14)
+
+`mobile/components/road/setup/MeetsStep.tsx` (road card)
+- Your road is built around them
+- Your road
+- {n} day(s) to {meet} / {meet} is today
+
+`mobile/components/road/setup/PlanStep.tsx` (onboarding)
+- From runners who race like you
 
 `mobile/components/road/setup/IntroStep.tsx`
 - Relentless is now Zoe's road for distance runners. Answer a few questions to build yours.
@@ -308,4 +341,4 @@ These strings used to be shown in square brackets (the marker for unapproved cop
 - Free day
 - Meet / Time trial (unnamed meets)
 
-Hidden until Zoe supplies them (not shown at all now): Meet Zoe bio values for Degree, Running background, Personal detail (`MeetZoeStep.tsx`).
+Meet Zoe bio placeholders (in `MeetZoeStep.tsx` until Zoe supplies them): Degree, Running background, Personal detail.

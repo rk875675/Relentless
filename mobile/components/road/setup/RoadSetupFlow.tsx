@@ -1,11 +1,11 @@
 // One component for every road setup path (docs/PRD_zoe_road.md sections 2 and 3):
-//   onboarding: meet_zoe -> event -> level -> health -> eval:refocus_mid_run -> eval:do_the_work -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing (2 R Score pop-ups, rows 2 and 4) -> zoom? -> plan
+//   onboarding: meet_zoe -> event -> rscore -> level -> health -> eval:refocus_mid_run -> pain -> eval:do_the_work -> study -> area -> phrases -> gain? -> weak_areas -> weakest -> meets -> personalizing (2 R Score pop-ups, rows 2 and 4) -> zoom? -> plan
 //   migrated:   intro -> meet_zoe -> event -> level -> health -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing -> zoom? -> plan
 //               (Track & Field prompt: event -> intro -> meet_zoe -> level -> ...)
 //   switched:   meet_zoe -> event -> level -> health -> area -> phrases -> weak_areas -> weakest -> meets -> personalizing -> zoom? -> plan
 // Look, progress bar, animations and back handling follow app/(onboarding)/onboarding-intake.tsx.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { ActivityIndicator, Animated, Dimensions, Easing, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRouter } from 'expo-router';
@@ -19,24 +19,31 @@ import {
   clearRoadOnboarding,
   getRoadCatalog,
   loadRoadOnboarding,
+  normalizeDraftEvent,
   saveRoadOnboarding,
   type RoadDraft,
 } from '@/lib/road/onboarding';
 import { setRoadResponse } from '@/lib/road/state';
-import type { EvalQuestion, EventGroup, Level, MeetInput, PhraseOption, RoadCatalog, SetupRequest, StruggleArea } from '@/lib/road/types';
+import type { EvalQuestion, EventGroup, Health, Level, MeetInput, PhraseOption, RoadCatalog, SetupRequest, StruggleArea } from '@/lib/road/types';
 import { colors, spacing } from '@/lib/theme';
 import { useWizardSwipeBackRight } from '@/lib/use-wizard-swipe-back';
 import { AreaStep } from './AreaStep';
 import { EvalQuestionStep } from './EvalQuestionStep';
-import { EventStep } from './EventStep';
+import { EventStep, type EventStepHandle } from './EventStep';
+import { GainStep } from './GainStep';
 import { HealthStep } from './HealthStep';
 import { IntroStep } from './IntroStep';
 import { LevelStep } from './LevelStep';
 import { MeetsStep } from './MeetsStep';
 import { MeetZoeStep } from './MeetZoeStep';
+import { PainStep } from './PainStep';
 import { PersonalizingStep } from './PersonalizingStep';
 import { PhrasesStep, MAX_PHRASES } from './PhrasesStep';
+import { courseOf } from './plan/planModel';
 import { PlanStep } from './PlanStep';
+import { ScoreIntroStep } from './ScoreIntroStep';
+import { ScoreMystery } from './ScoreMystery';
+import { StudyStep } from './StudyStep';
 import { WeakAreasStep, MAX_WEAK_AREAS } from './WeakAreasStep';
 import { WeakestStep, MAX_WEAK_TOPICS } from './WeakestStep';
 import { ZoomStep } from './ZoomStep';
@@ -58,7 +65,7 @@ type Props = {
   onExit?: () => void;
 };
 
-/** R Score questions asked as normal pages (onboarding only), right after "Are you healthy right now?". */
+/** R Score questions asked as normal pages (onboarding only), after "Are you healthy right now?" ("Sound familiar?" between them). */
 const EVAL_PAGE_KEYS = ['refocus_mid_run', 'do_the_work'] as const;
 /** R Score questions asked as pop-ups on the personalizing screen, by row (1-based): row 2 and row 4. */
 const POPUP_ROW_KEYS: Record<number, string> = { 2: 'hard_feelings_stay', 4: 'after_bad_race' };
@@ -68,14 +75,20 @@ function buildSequence(opts: {
   mode: FlowMode;
   startWithEventPrompt: boolean;
   hasMeets: boolean;
+  hasPhrases: boolean;
   evalPages: string[];
 }): string[] {
+  // Onboarding only: a screen to look at between the questions ("Sound familiar?" between the R Score pages, the
+  // study after them, what changes once they have picked a phrase).
+  const onboarding = opts.mode === 'onboarding';
+  const evalPage = (key: string) => (opts.evalPages.includes(key) ? [`eval:${key}`] : []);
   const tail = [
     'level',
     'health',
-    ...opts.evalPages.map((key) => `eval:${key}`),
+    ...(onboarding ? [...evalPage('refocus_mid_run'), 'pain', ...evalPage('do_the_work'), 'study'] : []),
     'area',
     'phrases',
+    ...(onboarding && opts.hasPhrases ? ['gain'] : []),
     'weak_areas',
     'weakest',
     'meets',
@@ -83,7 +96,7 @@ function buildSequence(opts: {
     ...(opts.hasMeets ? ['zoom'] : []),
     'plan',
   ];
-  if (opts.mode === 'onboarding') return ['meet_zoe', 'event', ...tail];
+  if (opts.mode === 'onboarding') return ['meet_zoe', 'event', 'rscore', ...tail];
   if (opts.mode === 'migrated') {
     return opts.startWithEventPrompt ? ['event', 'intro', 'meet_zoe', ...tail] : ['intro', 'meet_zoe', 'event', ...tail];
   }
@@ -102,9 +115,76 @@ function resolveIndex(sequence: string[], screen: string): number {
   // R Score pages ("eval:N") are gone (two question pages now follow health; two pop-ups live in personalizing).
   if (screen === 'intake') return Math.max(0, sequence.indexOf('level'));
   if (screen.startsWith('eval')) return Math.max(0, sequence.indexOf('area'));
-  // The zoom screen only exists with a meet.
+  // The zoom screen only exists with a meet; "what changes" only with a picked phrase.
   if (screen === 'zoom') return Math.max(0, sequence.indexOf('plan'));
+  if (screen === 'gain') return Math.max(0, sequence.indexOf('weak_areas'));
   return 0;
+}
+
+/** How long the current step takes to leave on Continue (ms) and how far it drifts left (pt). */
+const LEAVE_MS = 170;
+const LEAVE_DX = 28;
+/** Going back, the current step slides off to the right (same as onboarding-intake). */
+const BACK_MS = 300;
+/** How long a new step takes to enter (ms) and how far it travels in from the right (pt). */
+const ENTER_MS = 380;
+const ENTER_DX = 40;
+/** Continue is ignored this soon after a step appears (ms). */
+const MIN_STEP_MS = 300;
+
+type StepHandle = {
+  /** Animates the step out; `done` runs once it is fully out (never if it is interrupted by unmounting). */
+  leave: (dir: 'fwd' | 'back', done: () => void) => void;
+};
+
+/**
+ * One step with its own animated values (the parent keys it per transition). It mounts invisible and fades in,
+ * sliding in from the right going forward; `leave` animates it out before the parent swaps in the next step.
+ * The values are never reused or reset with setValue: on Fabric a value that finished a native animation is
+ * committed at its end value, so a reset written straight to the native view can be overwritten and stay hidden.
+ */
+function StepTransition({ back, handleRef, children }: { back: boolean; handleRef: Ref<StepHandle>; children: ReactNode }) {
+  const fade = useRef(new Animated.Value(0)).current;
+  const x = useRef(new Animated.Value(back ? 0 : ENTER_DX)).current;
+  const running = useRef<Animated.CompositeAnimation | null>(null);
+
+  useEffect(() => {
+    const enter = Animated.parallel([
+      Animated.timing(fade, { toValue: 1, duration: ENTER_MS, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+      Animated.timing(x, { toValue: 0, duration: ENTER_MS, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+    ]);
+    running.current = enter;
+    enter.start();
+    return () => enter.stop();
+  }, [fade, x]);
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      leave: (dir, done) => {
+        running.current?.stop();
+        const out =
+          dir === 'fwd'
+            ? Animated.parallel([
+                Animated.timing(fade, { toValue: 0, duration: LEAVE_MS, easing: Easing.in(Easing.quad), useNativeDriver: true }),
+                Animated.timing(x, { toValue: -LEAVE_DX, duration: LEAVE_MS, easing: Easing.in(Easing.quad), useNativeDriver: true }),
+              ])
+            : Animated.timing(x, {
+                toValue: Dimensions.get('window').width,
+                duration: BACK_MS,
+                easing: Easing.out(Easing.cubic),
+                useNativeDriver: true,
+              });
+        running.current = out;
+        out.start(({ finished }) => {
+          if (finished) done();
+        });
+      },
+    }),
+    [fade, x],
+  );
+
+  return <Animated.View style={[styles.inner, { opacity: fade, transform: [{ translateX: x }] }]}>{children}</Animated.View>;
 }
 
 function uniq(list: string[]): string[] {
@@ -134,13 +214,13 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
   const [startBusy, setStartBusy] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
-  const fade = useRef(new Animated.Value(1)).current;
-  const sheetTranslateX = useRef(new Animated.Value(0)).current;
-  /** Forward steps slide in from the right while they fade in (the rest of onboarding slides forward too). */
-  const enterX = useRef(new Animated.Value(0)).current;
-  const stageX = useRef(Animated.add(sheetTranslateX, enterX)).current;
-  const dirRef = useRef<'fwd' | 'back'>('fwd');
+  /** The step on screen (StepTransition). `transition.n` re-keys it on every move, `back` picks how it enters. */
+  const stepRef = useRef<StepHandle>(null);
+  const eventStepRef = useRef<EventStepHandle>(null);
+  const [transition, setTransition] = useState({ n: 0, back: false });
   const backingRef = useRef(false);
+  const leavingRef = useRef(false);
+  const stepShownAtRef = useRef(0);
   /** Set right before a programmatic leave so the beforeRemove guard lets it through. */
   const allowLeaveRef = useRef(false);
 
@@ -173,8 +253,10 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
       if (cancelled) return;
       if (saved) {
         setDraft(saved.draft);
-        // Picked areas are not saved: an older (or restarted) "weakest" step has none, so it starts at the areas page.
-        setScreen(saved.screen === 'weakest' ? 'weak_areas' : saved.screen);
+        const areas = saved.weak_areas ?? [];
+        setWeakAreas(areas);
+        // Older saves had no weak areas: a restarted "weakest" step then starts at the areas page.
+        setScreen(saved.screen === 'weakest' && areas.length === 0 ? 'weak_areas' : saved.screen);
       }
       setRestored(true);
     });
@@ -182,6 +264,12 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
       cancelled = true;
     };
   }, [mode]);
+
+  useEffect(() => {
+    if (!catalog) return;
+    if (mode === 'onboarding' && !restored) return;
+    setDraft((d) => normalizeDraftEvent(d, catalog));
+  }, [catalog, restored, mode]);
 
   // ---- sequence ----------------------------------------------------------------------------------------------
 
@@ -199,9 +287,10 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
   /** The two normal question pages after "Are you healthy right now?". */
   const evalPages = useMemo(() => EVAL_PAGE_KEYS.filter((key) => evalByKey.has(key)), [evalByKey]);
   const hasMeets = draft.meets.length > 0;
+  const hasPhrases = draft.phrase_texts.length > 0;
   const sequence = useMemo(
-    () => buildSequence({ mode, startWithEventPrompt, hasMeets, evalPages }),
-    [mode, startWithEventPrompt, hasMeets, evalPages],
+    () => buildSequence({ mode, startWithEventPrompt, hasMeets, hasPhrases, evalPages }),
+    [mode, startWithEventPrompt, hasMeets, hasPhrases, evalPages],
   );
   const index = resolveIndex(sequence, screen);
   const current = sequence[index] ?? initialScreen;
@@ -217,8 +306,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
   // Resume: remember where the athlete is (onboarding only, it is the one pre-signup flow).
   useEffect(() => {
     if (mode !== 'onboarding' || !restored || !catalog) return;
-    void saveRoadOnboarding({ screen: current, draft });
-  }, [mode, restored, catalog, current, draft]);
+    void saveRoadOnboarding({ screen: current, draft, weak_areas: weakAreas });
+  }, [mode, restored, catalog, current, draft, weakAreas]);
 
   // ---- navigation --------------------------------------------------------------------------------------------
 
@@ -233,36 +322,31 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     }
   }, [onExit, router]);
 
+  // Forward: the current step fades and drifts left, then the next one mounts and enters.
   const goNext = useCallback(() => {
     const next = sequenceRef.current[indexRef.current + 1];
-    if (!next) return;
-    dirRef.current = 'fwd';
-    setScreen(next);
+    if (!next || leavingRef.current || backingRef.current) return;
+    // A second tap of a double tap lands on the new page's Continue (same spot); it must not skip that page.
+    if (Date.now() - stepShownAtRef.current < MIN_STEP_MS) return;
+    leavingRef.current = true;
+    const show = () => {
+      setScreen(next);
+      setTransition((t) => ({ n: t.n + 1, back: false }));
+    };
+    if (stepRef.current) stepRef.current.leave('fwd', show);
+    else show();
   }, []);
 
-  const slideOut = useCallback(
-    (then: () => void) => {
-      sheetTranslateX.setValue(0);
-      Animated.timing(sheetTranslateX, {
-        toValue: Dimensions.get('window').width,
-        duration: 300,
-        useNativeDriver: true,
-        easing: Easing.out(Easing.cubic),
-      }).start(({ finished }) => {
-        if (!finished) {
-          backingRef.current = false;
-          return;
-        }
-        then();
-      });
-    },
-    [sheetTranslateX],
-  );
+  // Back: the current step slides off to the right, then `then` runs.
+  const slideOut = useCallback((then: () => void) => {
+    if (stepRef.current) stepRef.current.leave('back', then);
+    else then();
+  }, []);
 
   const runBack = useCallback(() => {
-    if (indexRef.current <= 0 || backingRef.current) return;
+    if (eventStepRef.current?.consumeBack()) return;
+    if (indexRef.current <= 0 || backingRef.current || leavingRef.current) return;
     backingRef.current = true;
-    dirRef.current = 'back';
     slideOut(() => {
       const seq = sequenceRef.current;
       let target = indexRef.current - 1;
@@ -271,13 +355,15 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
       // Picked areas are not saved across a restart; without them the topics page has nothing to show.
       if (seq[target] === 'weakest' && weakAreasRef.current.length === 0) target = Math.max(0, target - 1);
       setScreen(seq[target] ?? seq[0]);
+      setTransition((t) => ({ n: t.n + 1, back: true }));
     });
   }, [slideOut]);
 
   const handleBack = useCallback(() => {
+    if (eventStepRef.current?.consumeBack()) return;
     if (indexRef.current > 0) {
       runBack();
-    } else {
+    } else if (!leavingRef.current) {
       slideOut(exit);
     }
   }, [runBack, slideOut, exit]);
@@ -292,27 +378,44 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     });
   }, [navigation, runBack]);
 
+  const canSwipeForward = () => {
+    const key = (sequenceRef.current[indexRef.current] ?? '').split(':')[0];
+    const evalKey = sequenceRef.current[indexRef.current] ?? '';
+    if (key === 'event') return !!draft.event_group && !!draft.event;
+    if (key === 'level') return draft.level !== null;
+    if (key === 'health') return draft.health !== null;
+    if (key === 'eval') return draft.eval[evalKey.split(':')[1] ?? ''] !== undefined;
+    if (key === 'area') return draft.struggle_area !== null;
+    if (key === 'phrases') return draft.phrase_texts.length > 0;
+    if (key === 'weak_areas') return weakAreasRef.current.length === MAX_WEAK_AREAS;
+    if (key === 'meets') return draft.meets.length > 0;
+    if (key === 'personalizing' || key === 'zoom') return false;
+    return key !== 'plan' || preview.state.status !== 'loading';
+  };
+
   const swipeBackPan = useWizardSwipeBackRight(
     () => true,
     () => {
+      if (eventStepRef.current?.consumeBack()) return;
       if (indexRef.current <= 0) exit();
       else runBack();
     },
+    {
+      canSwipeForward,
+      onSwipeForward: () => {
+        if (stepKey === 'plan') handlePlanContinue();
+        else goNext();
+      },
+    },
   );
 
-  // Same 380 ms fade as onboarding-intake. Layout effect so the new step never shows for a frame at full opacity.
+  // The next step is mounted (entering on its own), so Continue and Back work again.
+  const stepViewKey = `${current}#${transition.n}`;
   useLayoutEffect(() => {
     backingRef.current = false;
-    fade.setValue(0);
-    const forward = dirRef.current !== 'back';
-    if (!forward) sheetTranslateX.setValue(0);
-    enterX.setValue(forward ? 40 : 0);
-    Animated.parallel([
-      Animated.timing(fade, { toValue: 1, duration: 380, useNativeDriver: true }),
-      Animated.timing(enterX, { toValue: 0, duration: 380, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
-    ]).start();
-    dirRef.current = 'fwd';
-  }, [current, fade, sheetTranslateX, enterX]);
+    leavingRef.current = false;
+    stepShownAtRef.current = Date.now();
+  }, [stepViewKey]);
 
   // ---- answers -----------------------------------------------------------------------------------------------
 
@@ -321,8 +424,10 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     [draft.level, catalog],
   );
 
+  // Single-choice pages: tapping the selected answer again unselects it (Continue goes back to disabled).
   const setLevel = (level: Level) => {
     setDraft((d) => {
+      if (d.level === level) return { ...d, level: null };
       if (level !== 'adult' || !catalog) return { ...d, level };
       // Adults never see the hidden topics, so drop any picked before the level changed.
       const hidden = new Set(catalog.adult_hidden_topics);
@@ -342,9 +447,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
 
   const setArea = (area: StruggleArea) => {
     setDraft((d) => {
-      if (d.struggle_area === area) return d;
-      // Phrases belong to one area; a different area starts clean.
-      return { ...d, struggle_area: area, phrase_texts: [], struggles: [] };
+      // Phrases belong to one area; a different (or unselected) area starts clean.
+      return { ...d, struggle_area: d.struggle_area === area ? null : area, phrase_texts: [], struggles: [] };
     });
   };
 
@@ -364,12 +468,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
 
   const toggleWeakArea = (area: StruggleArea) => {
     if (!catalog) return;
-    const next = weakAreas.includes(area)
-      ? weakAreas.filter((a) => a !== area)
-      : weakAreas.length >= MAX_WEAK_AREAS
-        ? weakAreas
-        : [...weakAreas, area];
-    if (next === weakAreas) return;
+    // A tap always selects: past the limit the oldest pick drops (same as the phrases and topics pages).
+    const next = weakAreas.includes(area) ? weakAreas.filter((a) => a !== area) : [...weakAreas, area].slice(-MAX_WEAK_AREAS);
     setWeakAreas(next);
     // Weak topics that no longer belong to a picked area are dropped.
     const allowed = new Set(catalog.areas.filter((a) => next.includes(a.key)).flatMap((a) => a.topics));
@@ -384,16 +484,28 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     });
   };
 
-  const selectEvent = (group: EventGroup, event: string) => {
+  const selectEvent = (group: EventGroup | null, event: string | null) => {
     setEventError(null);
     setDraft((d) => ({ ...d, event_group: group, event }));
   };
 
+  const setHealth = (health: Health) => setDraft((d) => ({ ...d, health: d.health === health ? null : health }));
+
   const setMeets = (meets: MeetInput[]) => setDraft((d) => ({ ...d, meets }));
 
-  /** An R Score answer: a question page (Continue advances) or a personalizing pop-up (the screen resumes by itself). */
+  /** A personalizing pop-up answer (the screen resumes by itself). */
   const answerEval = (key: string, value: number) => {
     setDraft((d) => ({ ...d, eval: { ...d.eval, [key]: value } }));
+  };
+
+  /** An R Score question page: tapping the selected answer again unselects it. */
+  const toggleEval = (key: string, value: number) => {
+    setDraft((d) => {
+      if (d.eval[key] !== value) return { ...d, eval: { ...d.eval, [key]: value } };
+      const rest = { ...d.eval };
+      delete rest[key];
+      return { ...d, eval: rest };
+    });
   };
 
   // ---- preview / finish ----------------------------------------------------------------------------------------
@@ -405,7 +517,10 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     [draft, setupMode, today],
   );
   // Starts while the personalizing screen plays so the zoom and plan steps are usually ready.
-  const preview = usePreview(previewAnswers, stepKey === 'personalizing' || stepKey === 'zoom' || stepKey === 'plan');
+  const preview = usePreview(
+    previewAnswers,
+    stepKey === 'meets' || stepKey === 'personalizing' || stepKey === 'zoom' || stepKey === 'plan',
+  );
 
   const handleNotDistance = async () => {
     if (eventBusy) return;
@@ -453,6 +568,12 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
       ? getRoadOnboardingProgress(index, sequence.length)
       : { step: index + 1, total: sequence.length };
 
+  // Onboarding: after "Meet your R Score" the score stays a "?" in the progress row until the plan reveals it. The first
+  // meet shows the same "?" in Road Home's badge spot instead.
+  const scoreIntroAt = sequence.indexOf('rscore');
+  const showScoreMystery = !!catalog && scoreIntroAt >= 0 && index > scoreIntroAt && stepKey !== 'zoom' && stepKey !== 'plan';
+  const evalAnswered = Array.from(evalByKey.keys()).filter((key) => draft.eval[key] !== undefined).length;
+
   const renderStep = () => {
     if (!catalog) return null;
     switch (stepKey) {
@@ -460,13 +581,16 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
         return <IntroStep onContinue={goNext} />;
       case 'meet_zoe':
         return <MeetZoeStep onContinue={goNext} />;
+      case 'rscore':
+        return <ScoreIntroStep onContinue={goNext} />;
       case 'event':
         return (
           <EventStep
+            ref={eventStepRef}
             catalog={catalog}
             eventGroup={draft.event_group}
             event={draft.event}
-            onSelect={selectEvent}
+            onChange={selectEvent}
             onContinue={goNext}
             showNotDistanceRow={mode === 'migrated' && startWithEventPrompt}
             onNotDistance={handleNotDistance}
@@ -478,19 +602,34 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
         return <LevelStep level={draft.level} onLevel={setLevel} onContinue={goNext} />;
       case 'health':
         return (
-          <HealthStep
-            health={draft.health}
-            onHealth={(health) => setDraft((d) => ({ ...d, health }))}
-            onContinue={goNext}
-          />
+          <HealthStep health={draft.health} onHealth={setHealth} onContinue={goNext} />
         );
       case 'eval': {
         const question = evalByKey.get(current.split(':')[1] ?? '');
         if (!question) return null;
-        return <EvalQuestionStep question={question} value={draft.eval[question.key]} onAnswer={answerEval} onContinue={goNext} />;
+        return (
+          <EvalQuestionStep
+            question={question}
+            value={draft.eval[question.key]}
+            onAnswer={toggleEval}
+            onContinue={goNext}
+          />
+        );
       }
+      case 'pain':
+        return <PainStep phrases={catalog.phrases} onContinue={goNext} />;
+      case 'study':
+        return <StudyStep onContinue={goNext} />;
       case 'area':
-        return <AreaStep areas={catalog.areas} selected={draft.struggle_area} onSelect={setArea} onContinue={goNext} />;
+        return (
+          <AreaStep
+            areas={catalog.areas}
+            phrases={catalog.phrases.filter((p) => !hiddenTopics.has(p.topic))}
+            selected={draft.struggle_area}
+            onSelect={setArea}
+            onContinue={goNext}
+          />
+        );
       case 'phrases': {
         const area = catalog.areas.find((a) => a.key === draft.struggle_area);
         const phrases = catalog.phrases.filter((p) => area?.topics.includes(p.topic) && !hiddenTopics.has(p.topic));
@@ -504,6 +643,8 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
           />
         );
       }
+      case 'gain':
+        return <GainStep picked={draft.phrase_texts} phrases={catalog.phrases} onContinue={goNext} />;
       case 'weak_areas':
         return (
           <WeakAreasStep areas={catalog.areas} selected={weakAreas} onToggle={toggleWeakArea} onContinue={goNext} />
@@ -513,7 +654,16 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
         return <WeakestStep areas={areas} selected={draft.weak_topics} onToggle={toggleWeak} onContinue={goNext} />;
       }
       case 'meets':
-        return <MeetsStep meets={draft.meets} onChange={setMeets} onContinue={goNext} onSkip={goNext} />;
+        return (
+          <MeetsStep
+            meets={draft.meets}
+            course={draft.event_group ? courseOf(draft.event_group) : undefined}
+            preview={preview.state}
+            onChange={setMeets}
+            onContinue={goNext}
+            onSkip={goNext}
+          />
+        );
       case 'personalizing':
         return (
           <PersonalizingStep
@@ -529,6 +679,7 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
           <ZoomStep
             preview={preview.state}
             eventGroup={draft.event_group}
+            hideScore={mode === 'onboarding'}
             onRetry={preview.retry}
             onContinue={goNext}
           />
@@ -571,11 +722,9 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     );
   } else {
     body = (
-      <Animated.View style={[styles.inner, { opacity: fade, transform: [{ translateX: stageX }] }]}>
-        <View key={current} style={styles.inner}>
-          {renderStep()}
-        </View>
-      </Animated.View>
+      <StepTransition key={stepViewKey} back={transition.back} handleRef={stepRef}>
+        {renderStep()}
+      </StepTransition>
     );
   }
 
@@ -583,6 +732,11 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
     <SafeAreaView style={styles.container}>
       <ProgressBar step={progress.step} total={progress.total} onBack={handleBack} />
       <View style={styles.swipeArea} {...swipeBackPan}>
+        {showScoreMystery ? (
+          <View style={styles.mystery}>
+            <ScoreMystery answered={evalAnswered} />
+          </View>
+        ) : null}
         {body}
       </View>
     </SafeAreaView>
@@ -592,6 +746,7 @@ export function RoadSetupFlow({ mode, startWithEventPrompt = false, onOnboarding
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   swipeArea: { flex: 1 },
+  mystery: { position: 'absolute', top: 6, right: 16, zIndex: 2 },
   inner: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl },
   errorTitle: { fontSize: 20, fontWeight: '800', color: colors.white, textAlign: 'center' },

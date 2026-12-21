@@ -47,33 +47,41 @@ const SPRINT_PROGRAM_ID = "b0000000-0000-0000-0000-000000000001";
 const AUDIO_BUCKET = "lesson-audio";
 const SIGNED_URL_TTL = 3600; // 1 hour
 
-async function programPreviewUserId(
+async function programPreviewLock(
   supabase: ReturnType<typeof createServiceClient>,
   programId: string | null,
-): Promise<string | null> {
-  if (!programId) return null;
+): Promise<{ previewUserId: string | null; previewUserIds: string[] | null }> {
+  if (!programId) return { previewUserId: null, previewUserIds: null };
   const { data } = await supabase
     .from("programs")
-    .select("preview_user_id")
+    .select("preview_user_id, preview_user_ids")
     .eq("id", programId)
     .maybeSingle();
-  return (data?.preview_user_id as string | null) ?? null;
+  return {
+    previewUserId: (data?.preview_user_id as string | null) ?? null,
+    previewUserIds: (data?.preview_user_ids as string[] | null) ?? null,
+  };
 }
 
 // Unpublished lessons are playable by is_dev accounts. An unpublished pack
 // with programs.preview_user_id set is playable only by that account, including
 // against other is_dev accounts. A preview_user_id on a live pack still hides
-// that pack from other non-dev accounts only.
+// that pack from other non-dev accounts only. A non-empty preview_user_ids
+// list is exclusive: only those accounts can play the pack.
 async function lessonVisibleToUser(
   supabase: ReturnType<typeof createServiceClient>,
   userId: string,
   previewUserId: string | null,
   productionReady: boolean | undefined,
+  previewUserIds: string[] | null = null,
 ): Promise<boolean> {
+  const exclusive = Array.isArray(previewUserIds) && previewUserIds.length > 0;
   const unreleased = productionReady === false;
-  const lockedToOther = typeof previewUserId === "string" &&
-    previewUserId.length > 0 &&
-    previewUserId !== userId;
+  const lockedToOther = exclusive
+    ? !previewUserIds!.includes(userId)
+    : typeof previewUserId === "string" &&
+      previewUserId.length > 0 &&
+      previewUserId !== userId;
   if (!unreleased && !lockedToOther) return true;
   const { data } = await supabase
     .from("profiles")
@@ -81,8 +89,10 @@ async function lessonVisibleToUser(
     .eq("id", userId)
     .maybeSingle();
   const isDev = data?.is_dev === true;
-  if (previewLockedOut(previewUserId, userId, isDev)) return false;
-  if (unreleased && !canSeeUnreleased(previewUserId, userId, isDev)) return false;
+  if (previewLockedOut(previewUserId, userId, isDev, previewUserIds)) return false;
+  if (unreleased && !canSeeUnreleased(previewUserId, userId, isDev, previewUserIds)) {
+    return false;
+  }
   return true;
 }
 
@@ -469,13 +479,24 @@ async function handleList(
   let previewProgramIds: string[] = [];
   const { data: previewPrograms, error: previewErr } = await supabase
     .from("programs")
-    .select("id, preview_user_id, production_ready")
-    .not("preview_user_id", "is", null);
+    .select("id, preview_user_id, preview_user_ids, production_ready")
+    .or("preview_user_id.not.is.null,preview_user_ids.neq.{}");
   if (previewErr) {
     return errorResponse(500, "INTERNAL_ERROR", "Failed to fetch lessons", requestId);
   }
   for (const p of previewPrograms ?? []) {
-    const row = p as { id: string; preview_user_id: string; production_ready: boolean };
+    const row = p as {
+      id: string;
+      preview_user_id: string | null;
+      preview_user_ids: string[] | null;
+      production_ready: boolean;
+    };
+    const exclusive = Array.isArray(row.preview_user_ids) && row.preview_user_ids.length > 0;
+    if (exclusive) {
+      if (row.preview_user_ids!.includes(userId)) previewProgramIds.push(row.id);
+      else lockedProgramIds.push(row.id);
+      continue;
+    }
     if (row.preview_user_id === userId) previewProgramIds.push(row.id);
     else if (row.production_ready === true) {
       if (!isDev) lockedProgramIds.push(row.id);
@@ -732,15 +753,16 @@ async function handleDetail(
   // returned until the gate has passed.
   const [detailVisible, { data: categories }, enriched, extras] = await Promise.all([
     (async () => {
-      const detailPreviewUserId = await programPreviewUserId(
+      const detailPreview = await programPreviewLock(
         supabase,
         (lesson as { program_id?: string | null }).program_id ?? null,
       );
       return lessonVisibleToUser(
         supabase,
         userId,
-        detailPreviewUserId,
+        detailPreview.previewUserId,
         (lesson as { production_ready?: boolean }).production_ready,
+        detailPreview.previewUserIds,
       );
     })(),
     supabase
@@ -1249,15 +1271,16 @@ async function handleComplete(
     return errorResponse(404, "NOT_FOUND", "Lesson not found", requestId);
   }
 
-  const completePreviewUserId = await programPreviewUserId(
+  const completePreview = await programPreviewLock(
     supabase,
     (lessonRow as { program_id?: string | null }).program_id ?? null,
   );
   const completeVisible = await lessonVisibleToUser(
     supabase,
     userId,
-    completePreviewUserId,
+    completePreview.previewUserId,
     (lessonRow as { production_ready?: boolean }).production_ready,
+    completePreview.previewUserIds,
   );
   if (!completeVisible) {
     return errorResponse(404, "NOT_FOUND", "Lesson not found", requestId);

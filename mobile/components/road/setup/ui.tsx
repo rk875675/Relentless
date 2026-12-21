@@ -114,7 +114,15 @@ export function OptionButton({ label, selected, onPress }: OptionProps) {
 }
 
 /** Compact two-column choice: the exact chip of the "What do you run?" sub-events (EventStep). Wraps long labels. */
-export function ChipButton({ label, selected, onPress }: OptionProps) {
+export function ChipButton({ label, selected, onPress, hidden = false }: OptionProps & { hidden?: boolean }) {
+  if (hidden) {
+    // An empty slot: same size as a chip, invisible and inert.
+    return (
+      <View style={[styles.chip, styles.chipHidden]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <Text style={styles.chipText}>{label}</Text>
+      </View>
+    );
+  }
   return (
     <TouchableOpacity
       style={[styles.chip, selected && styles.chipSelected]}
@@ -214,6 +222,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chipSelected: { borderColor: colors.accent, backgroundColor: colors.accentSubtle },
+  chipHidden: { opacity: 0 },
   chipText: { fontSize: 15, fontWeight: '600', color: colors.textSecondary, textAlign: 'center' },
   chipTextSelected: { color: colors.accentLight },
   error: { fontSize: 14, color: colors.error, textAlign: 'center', marginTop: spacing.sm },

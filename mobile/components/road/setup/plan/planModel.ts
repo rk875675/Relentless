@@ -2,7 +2,18 @@
 // Pure functions only (no React) so each element's data source is easy to trace.
 
 import type { RoadDraft } from '@/lib/road/onboarding';
-import type { AreaOption, Course, EventGroup, Level, MeetInput, PreviewResponse, RoadDay, TopicColor, Ymd } from '@/lib/road/types';
+import type {
+  AreaOption,
+  Course,
+  EventGroup,
+  Level,
+  MeetInput,
+  PreviewResponse,
+  RoadDay,
+  RScore,
+  TopicColor,
+  Ymd,
+} from '@/lib/road/types';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
@@ -40,7 +51,79 @@ export const LESSON = {
 
 export type RaceWeekRow = { key: string; title: string; date: Ymd; dateLabel: string };
 
-export type FocusTopic = { topic: string; color: TopicColor | null };
+export type FocusTopic = { topic: string; color: TopicColor | null; tint: string; now: number; prediction: number };
+
+/** Plan-page bar colors. Area colors repeat inside a group, so each focus topic gets its own. */
+const PLAN_TINTS = ['#E8836B', '#60A5FA', '#4ADE80', '#F0E8D0'] as const;
+
+const TOPIC_TINT: Record<string, string> = {
+  'Present Moment + Focus': '#E8836B',
+  Goals: '#60A5FA',
+  'Student-Athlete Balance': '#4ADE80',
+};
+
+export type ComingLesson = { key: string; when: string; title: string; topic: string; color: TopicColor | null };
+
+/** Single-question R Score lookup from the draft scoring (docs/zoe_road_r_score_draft.md). */
+const ANSWER_SCORE: Record<number, number> = { 1: 10, 2: 23, 3: 35, 4: 48, 5: 60 };
+
+type MacPart = 'mindfulness' | 'acceptance' | 'commitment';
+
+/** Which R Score answer and part each topic is read from on the plan. */
+const TOPIC_READ: Record<string, { question: string | null; part: MacPart }> = {
+  'Present Moment + Focus': { question: 'refocus_mid_run', part: 'mindfulness' },
+  Mindfulness: { question: null, part: 'mindfulness' },
+  Nerves: { question: 'hard_feelings_stay', part: 'acceptance' },
+  Resilience: { question: null, part: 'acceptance' },
+  'Self-Talk': { question: 'after_bad_race', part: 'acceptance' },
+  Identity: { question: 'after_bad_race', part: 'acceptance' },
+  Visualization: { question: null, part: 'acceptance' },
+  Confidence: { question: null, part: 'acceptance' },
+  'Pressure + Expectations': { question: null, part: 'acceptance' },
+  Motivation: { question: 'do_the_work', part: 'commitment' },
+  Goals: { question: null, part: 'commitment' },
+  Routines: { question: null, part: 'commitment' },
+  Controllables: { question: null, part: 'commitment' },
+  'Student-Athlete Balance': { question: null, part: 'commitment' },
+};
+
+function answerScore(evalAnswers: Record<string, number>, question: string): number | null {
+  const value = evalAnswers[question];
+  return typeof value === 'number' && ANSWER_SCORE[value] != null ? ANSWER_SCORE[value] : null;
+}
+
+function topicGuess(topic: string, evalAnswers: Record<string, number>, start: RScore, end: RScore): { now: number; prediction: number } {
+  const read = TOPIC_READ[topic] ?? { question: null, part: 'mindfulness' as MacPart };
+  const fromAnswer = read.question ? answerScore(evalAnswers, read.question) : null;
+  const now = fromAnswer ?? start[read.part];
+  const prediction = Math.max(now, end[read.part]);
+  return { now, prediction };
+}
+
+function uniqueScore(value: number, used: Set<number>, min: number, max: number): number {
+  let next = Math.min(max, Math.max(min, Math.round(value)));
+  while (used.has(next) && next < max) next += 1;
+  while (used.has(next) && next > min) next -= 1;
+  used.add(next);
+  return next;
+}
+
+/** High plan predictions: keep the projected order, stay in 80-99, and keep each topic distinct. */
+function planPrediction(raw: number, used: Set<number>): number {
+  const lifted = raw >= 100 ? 97 : raw < 80 ? 80 + Math.round((Math.max(0, raw) / 80) * 16) : raw;
+  return uniqueScore(lifted, used, 80, 99);
+}
+
+function planTint(topic: string, color: TopicColor | null, used: Set<string>): string {
+  const preferred = TOPIC_TINT[topic] ?? (color === 'coral' ? '#E8836B' : color === 'blue' ? '#60A5FA' : color === 'green' ? '#4ADE80' : color === 'cream' ? '#F0E8D0' : PLAN_TINTS[0]);
+  if (!used.has(preferred)) {
+    used.add(preferred);
+    return preferred;
+  }
+  const next = PLAN_TINTS.find((tint) => !used.has(tint)) ?? preferred;
+  used.add(next);
+  return next;
+}
 
 export type PlanModel = {
   /** Null when the server did not send a projection (older server); the chart is then hidden. */
@@ -61,6 +144,7 @@ export type PlanModel = {
   course: Course;
   areaLabel: string | null;
   focus: FocusTopic[];
+  coming: ComingLesson[];
   event: string | null;
   levelPhrase: string | null;
   firstTopic: string | null;
@@ -129,6 +213,19 @@ export function buildPlanModel(draft: RoadDraft, areas: AreaOption[], data: Prev
   for (const t of [...draft.struggles, ...draft.weak_topics]) if (!topics.includes(t)) topics.push(t);
 
   const area = areas.find((a) => a.key === draft.struggle_area) ?? null;
+  const startParts = projection?.start ?? data.r_score;
+  const endParts = projection?.end ?? data.r_score;
+  const coming: ComingLesson[] = [];
+  for (const day of days) {
+    if (!day.lesson || coming.length >= 3) continue;
+    coming.push({
+      key: day.date,
+      when: day.date === today ? 'Today' : day.weekday,
+      title: day.lesson.title,
+      topic: day.lesson.topic,
+      color: day.lesson.color,
+    });
+  }
 
   return {
     chart,
@@ -145,7 +242,23 @@ export function buildPlanModel(draft: RoadDraft, areas: AreaOption[], data: Prev
     weekly,
     course: courseOf(draft.event_group),
     areaLabel: area?.label ?? null,
-    focus: topics.map((topic) => ({ topic, color: colorByTopic.get(topic) ?? null })),
+    focus: (() => {
+      const usedNow = new Set<number>();
+      const usedPred = new Set<number>();
+      const usedTint = new Set<string>();
+      return topics.map((topic) => {
+        const color = colorByTopic.get(topic) ?? null;
+        const guess = topicGuess(topic, draft.eval, startParts, endParts);
+        return {
+          topic,
+          color,
+          tint: planTint(topic, color, usedTint),
+          now: uniqueScore(guess.now, usedNow, 10, 60),
+          prediction: planPrediction(guess.prediction, usedPred),
+        };
+      });
+    })(),
+    coming,
     event: draft.event,
     levelPhrase: draft.level ? LEVEL_LABEL[draft.level] : null,
     firstTopic: draft.struggles[0] ?? draft.weak_topics[0] ?? null,

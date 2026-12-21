@@ -10,7 +10,7 @@ export const EVENT_GROUPS: readonly EventGroupOption[] = [
   {
     key: "track_distance",
     label: "Track distance",
-    events: ["800 m", "1500 m", "1600 m", "Steeplechase", "3000 m", "3200 m", "5000 m", "10,000 m"],
+    events: ["800 m", "1500 m", "1600 m", "Steeplechase", "3000 m", "3200+"],
   },
   { key: "marathon_beyond", label: "Marathon and beyond", events: ["Half marathon", "Marathon", "Ultra", "Trail"] },
   { key: "for_the_love", label: "For the love of it", events: ["Run club", "Fitness", "A first 5K", "Coming back"] },

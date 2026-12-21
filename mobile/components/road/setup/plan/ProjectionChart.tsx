@@ -14,8 +14,20 @@ const PLOT_BOTTOM = HEIGHT - 12;
 const PAD_X = 18;
 const BUBBLE_H = 30;
 const DRAW_MS = 950;
+/** The daily series steps up one lesson at a time; the curve goes through this many evenly spaced days instead. */
+const MAX_KNOTS = 7;
 
 type Pt = { x: number; y: number };
+
+/** Evenly spaced days of the series (first and last kept), so the line shows the trend rather than each daily step. */
+function knots(series: number[]): { i: number; v: number }[] {
+  const n = series.length;
+  if (n <= MAX_KNOTS) return series.map((v, i) => ({ i, v }));
+  return Array.from({ length: MAX_KNOTS }, (_, k) => {
+    const i = Math.round((k * (n - 1)) / (MAX_KNOTS - 1));
+    return { i, v: series[i] };
+  });
+}
 
 /** Monotone cubic (Fritsch-Carlson) through the points: smooth, never overshoots the data. */
 function monotonePath(pts: Pt[]): string {
@@ -95,7 +107,7 @@ export function ProjectionChart({ points, startValue, endValue, startLabel, endL
     }
     const plotW = width - PAD_X * 2;
     const plotH = PLOT_BOTTOM - PLOT_TOP - 8;
-    const pts: Pt[] = series.map((v, i) => ({
+    const pts: Pt[] = knots(series).map(({ i, v }) => ({
       x: PAD_X + (plotW * i) / (series.length - 1),
       y: PLOT_BOTTOM - 4 - ((v - min) / (max - min)) * plotH,
     }));
@@ -154,17 +166,37 @@ export function ProjectionChart({ points, startValue, endValue, startLabel, endL
                 />
               ))}
               <AnimatedPath d={geometry.area} fill="url(#planArea)" opacity={fade} />
+              {/* soft glow under the line */}
               <AnimatedPath
                 d={geometry.line}
                 fill="none"
-                stroke={colors.accentLight}
-                strokeWidth={4}
+                stroke={colors.accent}
+                strokeOpacity={0.35}
+                strokeWidth={11}
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 strokeDasharray={[geometry.length, geometry.length]}
                 strokeDashoffset={dashOffset}
               />
-              <Circle cx={geometry.first.x} cy={geometry.first.y} r={7} fill={colors.surface} stroke={colors.textSecondary} strokeWidth={3} />
+              <AnimatedPath
+                d={geometry.line}
+                fill="none"
+                stroke={colors.accentLight}
+                strokeWidth={3.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray={[geometry.length, geometry.length]}
+                strokeDashoffset={dashOffset}
+              />
+              <Circle cx={geometry.first.x} cy={geometry.first.y} r={6.5} fill={colors.surface} stroke={colors.textSecondary} strokeWidth={3} />
+              <AnimatedCircle
+                cx={geometry.last.x}
+                cy={geometry.last.y}
+                r={14}
+                fill={hasMeet ? MEET_GOLD : colors.accentLight}
+                fillOpacity={0.18}
+                opacity={fade}
+              />
               <AnimatedCircle
                 cx={geometry.last.x}
                 cy={geometry.last.y}

@@ -44,7 +44,9 @@ import {
   parseSports,
 } from '@/lib/sport-presets';
 import { RScoreRing } from '@/components/road/RScoreRing';
-import { useRoadState } from '@/lib/road/state';
+import { TesterProfileView } from '@/components/profile/TesterProfileView';
+import { isProfilePreviewTester } from '@/lib/profile-preview';
+import { refreshRoad, useRoadState } from '@/lib/road/state';
 import { SUPERWALL_ENABLED } from '@/lib/superwall-config';
 import { restoreFailureMessage, restorePurchasesViaStoreKit } from '@/lib/iap-restore';
 import { PromoCodeSheet } from '@/components/PromoCodeSheet';
@@ -364,6 +366,7 @@ export default function ProfileScreen() {
     useCallback(() => {
       void refreshUserState().catch(() => {});
       void loadProfileStats();
+      void refreshRoad();
       if (__DEV__ || isDevAccount) {
         supabase.rpc('dev_get_program_day')
           .then(({ data }) => { if (typeof data === 'number') setDevDay(data); });
@@ -491,6 +494,11 @@ export default function ProfileScreen() {
     .join(' · ');
 
   const sportPickCanSave = canSaveSports(sportPickSelected, sportPickOther);
+  const isTesterProfile = isProfilePreviewTester({
+    email: session?.user?.email,
+    isTester: roadResponse?.is_tester,
+  });
+  const activeRoad = roadResponse?.state === 'active' ? roadResponse.road : null;
 
   const daysUntilCompetition = competitionDate
     ? calendarDaysUntilYmd(competitionDate)
@@ -513,6 +521,99 @@ export default function ProfileScreen() {
 
   return (
     <>
+    {isTesterProfile ? (
+      <TesterProfileView
+        displayName={heroDisplayName}
+        sportLine={heroSportLine}
+        road={activeRoad}
+        rScore={rScore}
+        streak={streak?.current_streak ?? 0}
+        longestStreak={streak?.longest_streak ?? 0}
+        totalCompletions={totalCompletions}
+        lastActiveText={lastActiveText}
+        recentActiveDates={streak?.recent_active_dates ?? []}
+        freezeAvailable={streakFreezeIsAvailable(streak)}
+        freezeResetsOn={streak?.streak_freeze_resets_on ?? null}
+        statsError={profileStatsError}
+        statsLoading={profileStatsLoading}
+        onRetryStats={() => { void loadProfileStats(); }}
+        onBrandTap={handleBrandTap}
+        goalDaysLeft={goalDaysLeft}
+        onOpenGoal={openGoalEditor}
+        onOpenStreak={() => {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          setStreakSheetVisible(true);
+        }}
+        showCountdown={showCountdown}
+        daysUntilCompetition={daysUntilCompetition}
+        referralVisible={referralVisible}
+        hasPremiumAccess={hasPremiumAccess}
+        entitlementStatus={entitlementStatus}
+        onInvite={() => {
+          if (entitlementStatus === 'trial') return;
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          trackReferralProfileCtaTapped({ entitlement_status: entitlementStatus });
+          router.push('/referral' as any);
+        }}
+        nameValue={displayName?.trim() ? displayName.trim() : '—'}
+        onEditName={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          openNameEditor();
+        }}
+        competitionDate={competitionDate}
+        competitionValue={dateSaving ? 'Saving...' : formatDate(competitionDate)}
+        onEditCompetition={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setPendingDate(
+            competitionDate ? new Date(competitionDate + 'T00:00:00') : new Date(),
+          );
+          setDatePickerVisible(true);
+        }}
+        sportValue={sportSaving ? 'Saving...' : sport?.trim() ? sport.trim() : '—'}
+        onEditSport={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          openSportPicker();
+        }}
+        onOpenJournal={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          router.push('/journal' as any);
+        }}
+        onRateApp={handleRateApp}
+        canSwitchRoad={roadResponse?.can_switch === true}
+        onSwitchRoad={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          Alert.alert('Switch to Zoe\'s road?', 'You can\'t go back to the old app.', [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Switch',
+              onPress: () => router.push({ pathname: '/road-setup', params: { mode: 'switch' } } as any),
+            },
+          ]);
+        }}
+        pushRemindersEnabled={pushRemindersEnabled}
+        pushRemindersBusy={pushRemindersBusy}
+        onPushToggle={(v) => { void handlePushRemindersToggle(v); }}
+        superwallEnabled={SUPERWALL_ENABLED}
+        restoreBusy={restoreBusy}
+        onRestore={handleRestore}
+        onManageSubscription={handleManageSubscription}
+        onPromo={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setPromoSheetVisible(true);
+        }}
+        onTerms={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); Linking.openURL(LEGAL_TERMS_OF_USE_URL); }}
+        onPrivacy={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); Linking.openURL(LEGAL_PRIVACY_POLICY_URL); }}
+        isDevAccount={isDevAccount}
+        devToolsVisible={devToolsVisible}
+        devDay={devDay}
+        devDayBusy={devDayBusy}
+        onDevSetDay={(day) => { void handleDevSetDay(day); }}
+        onJumpPaywall={() => revokePremiumForTesting()}
+        onSignOut={signOut}
+        deleteBusy={deleteBusy}
+        onDeleteAccount={handleDeleteAccount}
+      />
+    ) : (
     <ScrollView
       style={styles.screen}
       contentContainerStyle={styles.content}
@@ -879,6 +980,7 @@ export default function ProfileScreen() {
         </Text>
       </TouchableOpacity>
     </ScrollView>
+    )}
 
     {sportPickVisible && (
       <Modal

@@ -24,12 +24,16 @@ export type WizardSwipeBackOptions = {
 export function useWizardSwipeBackRight(
   shouldHandle: () => boolean,
   onSwipeBack: () => void,
-  options?: WizardSwipeBackOptions,
+  options?: WizardSwipeBackOptions & { onSwipeForward?: () => void; canSwipeForward?: () => boolean },
 ) {
   const shouldRef = useRef(shouldHandle);
   shouldRef.current = shouldHandle;
   const onSwipeRef = useRef(onSwipeBack);
   onSwipeRef.current = onSwipeBack;
+  const onForwardRef = useRef(options?.onSwipeForward);
+  onForwardRef.current = options?.onSwipeForward;
+  const canForwardRef = useRef(options?.canSwipeForward);
+  canForwardRef.current = options?.canSwipeForward;
   const edgeOnlyRef = useRef(options?.swipeFromEdgeOnly === true);
   edgeOnlyRef.current = options?.swipeFromEdgeOnly === true;
   const startXRef = useRef(0);
@@ -44,6 +48,7 @@ export function useWizardSwipeBackRight(
         if (!shouldRef.current()) return false;
         const fromEdge = startXRef.current < EDGE_START_PX;
         if (edgeOnlyRef.current && !fromEdge) return false;
+        if (gs.dx < -HORIZONTAL_MIN && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.22) return canForwardRef.current?.() === true;
         if (fromEdge) return gs.dx > 3;
         return gs.dx > HORIZONTAL_MIN && gs.dx > Math.abs(gs.dy) * 1.22;
       },
@@ -51,12 +56,17 @@ export function useWizardSwipeBackRight(
         if (!shouldRef.current()) return false;
         const fromEdge = startXRef.current < EDGE_START_PX;
         if (edgeOnlyRef.current && !fromEdge) return false;
+        if (gs.dx < -HORIZONTAL_MIN && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.22) return canForwardRef.current?.() === true;
         if (fromEdge) return gs.dx > 3;
         return gs.dx > HORIZONTAL_MIN && gs.dx > Math.abs(gs.dy) * 1.22;
       },
       onPanResponderTerminationRequest: () => false,
       onPanResponderRelease: (_, gs) => {
         if (!shouldRef.current()) return;
+        if (gs.dx < -SWIPE_MAIN_RELEASE && canForwardRef.current?.() === true) {
+          onForwardRef.current?.();
+          return;
+        }
         const fromEdge = startXRef.current < EDGE_START_PX;
         if (edgeOnlyRef.current && !fromEdge) return;
         const ok = fromEdge ? gs.dx > SWIPE_EDGE_RELEASE : gs.dx > SWIPE_MAIN_RELEASE;

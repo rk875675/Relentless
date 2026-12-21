@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
+import { Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import { FutureDatePicker } from '@/components/FutureDatePicker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { ProgressBar } from '@/components/onboarding/ProgressBar';
@@ -35,7 +35,6 @@ export default function CompetitionDateScreen() {
   const { sport: sportParam } = useLocalSearchParams<{ sport?: string | string[] }>();
   const sportFromPrev = Array.isArray(sportParam) ? sportParam[0] : sportParam;
   const [date, setDate] = useState<Date | null>(null);
-  const [showPicker, setShowPicker] = useState(Platform.OS === 'ios');
   const fade = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -50,12 +49,9 @@ export default function CompetitionDateScreen() {
 
   const today = new Date();
 
-  const onChange = (_event: DateTimePickerEvent, selected?: Date) => {
-    if (Platform.OS === 'android') setShowPicker(false);
-    if (selected) {
-      setDate(selected);
-      saveOnboardingAnswers({ competitionDate: toISODate(selected) });
-    }
+  const onChange = (selected: Date) => {
+    setDate(selected);
+    saveOnboardingAnswers({ competitionDate: toISODate(selected) });
   };
 
   const goToPaywall = (compDate?: string) => {
@@ -106,32 +102,13 @@ export default function CompetitionDateScreen() {
             {"We'll use this to build your countdown and keep your training on track. You can skip this and add it later."}
           </Text>
 
-          {Platform.OS === 'android' && !showPicker && (
-            <TouchableOpacity
-              style={styles.dateButton}
-              onPress={() => setShowPicker(true)}
-            >
-              <Text style={date ? styles.dateText : styles.datePlaceholder}>
-                {date ? formatDate(date) : 'Select a date'}
-              </Text>
-            </TouchableOpacity>
-          )}
-
-          {Platform.OS === 'ios' && date && (
-            <Text style={styles.selectedLabel}>{formatDate(date)}</Text>
-          )}
-
-          {showPicker && (
-            <DateTimePicker
-              value={date ?? today}
-              mode="date"
-              display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-              minimumDate={today}
-              onChange={onChange}
-              themeVariant="dark"
-              textColor={colors.white}
-            />
-          )}
+          <FutureDatePicker
+            value={date ?? today}
+            minimumDate={today}
+            showSelection={date != null}
+            onChange={onChange}
+          />
+          {date ? <Text style={styles.selectedLabel}>{formatDate(date)}</Text> : null}
         </View>
 
         <View style={styles.bottomSection}>
@@ -173,23 +150,11 @@ const styles = StyleSheet.create({
     lineHeight: 24,
     marginBottom: spacing.lg,
   },
-  dateButton: {
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    marginBottom: spacing.md,
-  },
-  dateText: { fontSize: 18, color: colors.white, letterSpacing: 1 },
-  datePlaceholder: { fontSize: 16, color: colors.textMuted },
   selectedLabel: {
     fontSize: 14,
     color: colors.accentLight,
     textAlign: 'center',
-    marginBottom: spacing.sm,
+    marginTop: spacing.sm,
     fontWeight: '600',
   },
   bottomSection: { paddingBottom: spacing.xl },

@@ -426,6 +426,7 @@ Deno.test("eventForEngine maps app sub-events", () => {
     ["1600 m", "1600m / mile"],
     ["3000 m", "3200m"],
     ["3200 m", "3200m"],
+    ["3200+", "3200m"],
     ["Steeplechase", "3200m"],
     ["5000 m", "5K / XC"],
     ["5K", "5K / XC"],

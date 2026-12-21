@@ -53,10 +53,12 @@ type LessonPackSummary = {
   is_active?: boolean;
   total_days?: number | null;
   completed?: boolean;
+  review_only?: boolean;
 };
 
 type PackDetail = LessonPackSummary & {
   completed_count?: number;
+  review_only?: boolean;
   lessons: PackLesson[];
 };
 
@@ -137,6 +139,7 @@ function coachLine(detail: PackDetail): string {
 
 function lessonIsPlayable(lesson: PackLesson, detail: PackDetail): boolean {
   if (lesson.id.includes('-day-')) return false;
+  if (detail.review_only === true) return true;
   if (detail.completed) return true;
   if (lesson.completed) return true;
   return detail.is_active === true && lesson.is_current === true;
