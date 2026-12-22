@@ -21,6 +21,7 @@ import {
   ENGINE_VERSION,
   type EngineCompletion,
   type EngineDay,
+  type EngineDoneDay,
   type EngineInput,
   eventForEngine,
   type EngineProfile,
@@ -165,7 +166,7 @@ Deno.test("catalog: shape", () => {
   }
   assertEquals(AREAS.flatMap((a) => a[1]).sort(), [...SUBJECTS].sort()); // every topic in exactly one area
   assertEquals(STRUGGLES.map((s) => s[1]).sort(), [...SUBJECTS].sort());
-  assertEquals(ENGINE_VERSION, "v1-2026-12-10");
+  assertEquals(ENGINE_VERSION, "v1-2026-12-22");
 });
 
 // ---------------------------------------------------------------------------
@@ -702,4 +703,134 @@ Deno.test("verify.js: missed days - Night Before + Cue Card still there; missed 
   assert(planned !== null, "missed day had a plan");
   assertEquals(missT[16].status, "missed");
   assert(missT.slice(17).some((d) => d.number === planned), `missed lesson #${planned} shows up later`);
+});
+
+// ---------------------------------------------------------------------------
+// D) Recorded done days (road_done_days): later answers never re-plan a day already done
+// ---------------------------------------------------------------------------
+
+const P0: EngineProfile = {
+  event: "5K / XC",
+  level: "high_school",
+  injured: false,
+  transition: false,
+  hardDays: [],
+  struggles: ["Nerves"],
+  ratings: {},
+};
+
+/** Lives `n` days from START like production: each day today's lesson is done and the road records the day. */
+function liveDays(profile: EngineProfile, n: number, meets: EngineInput["meets"] = []) {
+  const completions: EngineCompletion[] = [];
+  const doneDays: EngineDoneDay[] = [];
+  for (let k = 0; k < n; k++) {
+    const date = addDays(START, k);
+    const p = buildRoad({ startDate: START, today: date, through: date, profile, meets, bigMeetId: null, badRaceMeetIds: [], completions }).days[k];
+    if (p.number === null) continue;
+    completions.push({ date, number: p.number });
+    doneDays.push({ date, number: p.number, kind: p.kind });
+  }
+  return { completions, doneDays, today: addDays(START, n - 1) };
+}
+
+const numberAndStatus = (days: EngineDay[]) => days.map((d) => [d.number, d.status]);
+
+Deno.test("doneDays: Finish your road answered on day 12 never re-plans a day already done", () => {
+  const lived = liveDays(P0, 12);
+  const road = (profile: EngineProfile, doneDays?: EngineDoneDay[]) =>
+    buildRoad({
+      startDate: START,
+      today: lived.today,
+      through: lived.today,
+      profile,
+      meets: [],
+      bigMeetId: null,
+      badRaceMeetIds: [],
+      completions: lived.completions,
+      doneDays,
+    }).days;
+  const asLived = numberAndStatus(road(P0));
+  for (const answers of [{ transition: true }, { hardDays: [3] }, { hardDays: [0, 3] }]) {
+    const profile = { ...P0, ...answers };
+    const tag = JSON.stringify(answers);
+    assert(JSON.stringify(numberAndStatus(road(profile))) !== JSON.stringify(asLived), `without records ${tag} re-plans history`);
+    assertEquals(numberAndStatus(road(profile, lived.doneDays)), asLived, tag);
+  }
+});
+
+Deno.test("doneDays: a kept today is not done twice, so the re-planned lesson stays ahead", () => {
+  const lived = liveDays(P0, 12);
+  const days = buildRoad({
+    startDate: START,
+    today: lived.today,
+    through: addDays(lived.today, 1),
+    profile: { ...P0, transition: true },
+    meets: [],
+    bigMeetId: null,
+    badRaceMeetIds: [],
+    completions: lived.completions,
+    doneDays: lived.doneDays,
+  }).days;
+  const kept = lived.doneDays.find((d) => d.date === lived.today);
+  assert(kept);
+  assertEquals(days[11].status, "today_done");
+  assertEquals(days[11].number, kept.number);
+  assertEquals(days[11].kind, kept.kind);
+  assertEquals(days[11].why, "Done that day; the road was re-planned later");
+  assertEquals(days[12].number, 94); // Zoe's transition set starts tomorrow
+});
+
+Deno.test("doneDays: a bad race answered 3 days after the meet never re-plans a day already done", () => {
+  const meets = [{ id: "m20", date: addDays(START, 19) }];
+  const lived = liveDays(P0, 23, meets);
+  const road = (bad: string[], doneDays?: EngineDoneDay[]) =>
+    buildRoad({
+      startDate: START,
+      today: lived.today,
+      through: lived.today,
+      profile: P0,
+      meets,
+      bigMeetId: null,
+      badRaceMeetIds: bad,
+      completions: lived.completions,
+      doneDays,
+    }).days;
+  const asLived = numberAndStatus(road([]));
+  assert(JSON.stringify(numberAndStatus(road(["m20"]))) !== JSON.stringify(asLived), "without records the bad race re-plans history");
+  assertEquals(numberAndStatus(road(["m20"], lived.doneDays)), asLived);
+});
+
+Deno.test("doneDays: ignored without that lesson completed that date, before the start, or after today", () => {
+  const lived = liveDays(P0, 5);
+  const input: EngineInput = {
+    startDate: START,
+    today: lived.today,
+    through: addDays(lived.today, 3),
+    profile: P0,
+    meets: [],
+    bigMeetId: null,
+    badRaceMeetIds: [],
+    completions: lived.completions,
+  };
+  const stray: EngineDoneDay[] = [
+    { date: addDays(START, 2), number: 99, kind: "subject" }, // lesson 99 was not completed that date
+    { date: addDays(START, -1), number: 1, kind: "first" }, // before the start
+    { date: addDays(lived.today, 1), number: 11, kind: "subject" }, // after today
+  ];
+  assertEquals(buildRoad({ ...input, doneDays: stray }), buildRoad(input));
+});
+
+Deno.test("doneDays: recorded days that still match the plan change nothing", () => {
+  const lived = liveDays(P0, 12);
+  const input: EngineInput = {
+    startDate: START,
+    today: lived.today,
+    through: addDays(lived.today, 20),
+    profile: P0,
+    meets: [],
+    bigMeetId: null,
+    badRaceMeetIds: [],
+    completions: lived.completions,
+  };
+  assertEquals(buildRoad({ ...input, doneDays: lived.doneDays }), buildRoad(input));
 });

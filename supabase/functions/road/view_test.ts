@@ -1,7 +1,13 @@
 import { assert, assertEquals, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { lessonNumbersOf, LESSON } from "../_shared/road/catalog.ts";
 import { addDays, daysBetween } from "../_shared/road/dates.ts";
-import { buildRoad, ENGINE_VERSION, excludedLessons } from "../_shared/road/engine.ts";
+import {
+  buildRoad,
+  ENGINE_VERSION,
+  type EngineCompletion,
+  type EngineDoneDay,
+  excludedLessons,
+} from "../_shared/road/engine.ts";
 import { scoreRScore } from "./rscore.ts";
 import type { RoadDay } from "./types.ts";
 import {
@@ -20,6 +26,7 @@ import {
   type RoadProfileRow,
   type RoadSnapshot,
   runRoad,
+  unrecordedDoneDays,
   weekdayName,
 } from "./view.ts";
 
@@ -578,12 +585,65 @@ Deno.test("recalibration: Finish your road (hard days) changes days; `changed` i
   for (const d of r.days) assertEquals(d.changed, (d.before?.number ?? null) !== (d.after?.number ?? null));
 });
 
-Deno.test("recalibration: today never changes because today's plan only uses history before today", () => {
+Deno.test("recalibration: starts today, with today's plan before the change", () => {
   const before = snap({ completions: [{ date: MON, number: 1 }] });
   const after = snap({ completions: [{ date: MON, number: 1 }], profile: profile({ struggles: ["Nerves"] }) });
   const r = buildRecalibration(before, after, THU);
   assertEquals(r.days[0].date, THU);
   assert(r.days[0].before !== null);
+});
+
+/** Lives `n` days from MON: each day today's lesson is done and recorded, like the road function does. */
+function liveRoad(s: RoadSnapshot, n: number) {
+  const completions: EngineCompletion[] = [];
+  const doneDays: EngineDoneDay[] = [];
+  for (let k = 0; k < n; k++) {
+    const date = addDays(MON, k);
+    const day = runRoad({ ...s, completions }, date, date).days[k];
+    if (day.number === null) continue;
+    completions.push({ date, number: day.number });
+    doneDays.push({ date, number: day.number, kind: day.kind });
+  }
+  return { completions, doneDays, today: addDays(MON, n - 1) };
+}
+
+Deno.test("done days: Finish your road on day 12 only re-plans what is still ahead", () => {
+  const lived = liveRoad(snap(), 12);
+  const answered = profile({ transition: true, hard_days: [3], finish_setup_done: true });
+  const shown = (s: RoadSnapshot) => active(s, lived.today).days.filter((d) => d.date <= lived.today).map((d) => [d.date, d.lesson?.number ?? null, d.status]);
+
+  const asLived = shown(snap({ completions: lived.completions, doneDays: lived.doneDays }));
+  assert(
+    JSON.stringify(shown(snap({ completions: lived.completions, profile: answered }))) !== JSON.stringify(asLived),
+    "without recorded days the answers re-plan history",
+  );
+  const before = snap({ completions: lived.completions, doneDays: lived.doneDays });
+  const after = snap({ completions: lived.completions, doneDays: lived.doneDays, profile: answered });
+  assertEquals(shown(after), asLived);
+  assertEquals(active(after, lived.today).today.status, "today_done");
+
+  const r = buildRecalibration(before, after, lived.today);
+  assertEquals(r.days[0].date, lived.today);
+  assertEquals(r.days[0].changed, false);
+  assertEquals(r.changed, true); // the transition set is still ahead
+});
+
+Deno.test("unrecordedDoneDays: done days not recorded yet, oldest first; recorded, missed and free days skipped", () => {
+  const mon = { date: MON, number: 1 };
+  const wed = addDays(MON, 2);
+  const wedPlan = runRoad(snap({ completions: [mon] }), wed, wed).days[2].number!;
+  const thuPlan = runRoad(snap({ completions: [mon, { date: wed, number: wedPlan }] }), THU, THU).days[3].number!;
+  const s = snap({
+    completions: [mon, { date: wed, number: wedPlan }, { date: THU, number: thuPlan }], // Tuesday missed
+    doneDays: [{ date: MON, number: 1, kind: "first" }],
+  });
+  const days = runRoad(s, THU, THU).days;
+  assertEquals(unrecordedDoneDays(s, THU), [
+    { date: wed, number: wedPlan, kind: days[2].kind },
+    { date: THU, number: thuPlan, kind: days[3].kind },
+  ]);
+  assertEquals(unrecordedDoneDays({ ...s, doneDays: [...s.doneDays!, ...unrecordedDoneDays(s, THU)] }, THU), []);
+  assertEquals(unrecordedDoneDays(snap(), THU), []);
 });
 
 // ---------------------------------------------------------------------------

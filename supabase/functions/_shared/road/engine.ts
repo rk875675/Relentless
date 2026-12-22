@@ -19,7 +19,7 @@ import {
 } from "./catalog.ts";
 import { addDays, daysBetween, mondayOf, parseYmd, weekdayMon0 } from "./dates.ts";
 
-export const ENGINE_VERSION = "v1-2026-12-10";
+export const ENGINE_VERSION = "v1-2026-12-22";
 export type Ymd = string;
 
 export interface EngineProfile {
@@ -48,6 +48,14 @@ export interface EngineInput {
   bigMeetId: string | null;
   badRaceMeetIds: string[];
   completions: EngineCompletion[]; // real road-lesson completions
+  // Days already shown as done (road_done_days). Each stays done with that lesson when later answers
+  // re-plan it; ignored unless the lesson was really completed that date, and outside startDate..today.
+  doneDays?: readonly EngineDoneDay[];
+}
+export interface EngineDoneDay {
+  date: Ymd;
+  number: number;
+  kind: EngineDayKind;
 }
 export type EngineDayStatus = "done" | "missed" | "free" | "today_todo" | "today_done" | "upcoming";
 export type EngineDayKind =
@@ -385,6 +393,19 @@ function groupCompletions(input: EngineInput): Map<Ymd, number[]> {
   return byDate;
 }
 
+/** Recorded done days inside [startDate, today] whose lesson has a real completion that date; first per date wins. */
+function groupDoneDays(input: EngineInput, completions: Map<Ymd, number[]>): Map<Ymd, EngineDoneDay> {
+  const byDate = new Map<Ymd, EngineDoneDay>();
+  for (const k of input.doneDays ?? []) {
+    parseYmd(k.date);
+    if (k.date < input.startDate || k.date > input.today || byDate.has(k.date)) continue;
+    if ((completions.get(k.date) ?? []).includes(k.number)) byDate.set(k.date, k);
+  }
+  return byDate;
+}
+
+const KEPT_WHY = "Done that day; the road was re-planned later";
+
 export function buildRoad(input: EngineInput): EngineResult {
   const { startDate, today, through } = input;
   parseYmd(startDate);
@@ -395,6 +416,7 @@ export function buildRoad(input: EngineInput): EngineResult {
 
   const { cfg, meetIdByDate } = toConfig(input);
   const completions = groupCompletions(input);
+  const doneDays = groupDoneDays(input, completions);
   const sched = createScheduler(cfg);
   const days: EngineDay[] = [];
   const span = daysBetween(startDate, through);
@@ -404,14 +426,15 @@ export function buildRoad(input: EngineInput): EngineResult {
     const d = i + 1;
     const p = sched.plan(d, date); // state at the start of the day: today's plan ignores today's completions
     const completed = completions.get(date) ?? [];
-    const isDone = p !== null && completed.includes(p.n);
+    const kept = doneDays.get(date);
+    const isDone = kept !== undefined || (p !== null && completed.includes(p.n));
     let status: EngineDayStatus;
 
     if (date < today) {
-      status = p === null ? "free" : isDone ? "done" : "missed";
+      status = isDone ? "done" : p === null ? "free" : "missed";
       for (const n of completed) sched.complete(n, d, date);
     } else if (date === today) {
-      status = p === null ? "free" : isDone ? "today_done" : "today_todo";
+      status = isDone ? "today_done" : p === null ? "free" : "today_todo";
       for (const n of completed) sched.complete(n, d, date);
       if (p !== null && !isDone) sched.complete(p.n, d, date); // simulate: today gets done
     } else {
@@ -420,13 +443,15 @@ export function buildRoad(input: EngineInput): EngineResult {
     }
     sched.endOfDay();
 
+    // a recorded day whose plan has since changed shows the lesson that was done
+    const shown = kept !== undefined && (p === null || p.n !== kept.number) ? kept : null;
     days.push({
       date,
       dayNumber: d,
-      number: p ? p.n : null,
-      kind: p ? p.kind : "free",
-      why: p ? p.why : "",
-      instead: p ? p.instead : null,
+      number: shown ? shown.number : p ? p.n : null,
+      kind: shown ? shown.kind : p ? p.kind : "free",
+      why: shown ? KEPT_WHY : p ? p.why : "",
+      instead: shown ? null : p ? p.instead : null,
       meetId: meetIdByDate.get(date) ?? null,
       status,
       completed: [...completed],

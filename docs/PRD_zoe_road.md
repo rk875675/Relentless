@@ -70,6 +70,7 @@ After Day 1's lesson: a short **Finish your road** step asks hard-workout days, 
 - Day 1 = the day the road starts (setup day). Weeks are calendar weeks, Monday–Sunday.
 - The road is rebuilt on every read from: setup answers, meets/time trials, post-race answers, and which road lessons were completed on which local date. Nothing is stored as a precomputed schedule.
 - Today's lesson is decided from history before today, so finishing it (or redoing a Toolkit lesson) never changes what today was. A day is done only if that day's lesson was completed that day.
+- A day shown as done stays done with that lesson. When a later change re-plans the road (Finish your road, a meet change, a post-race answer, a new engine version), only today (if not done yet) and the days ahead change. Done days are kept in `road_done_days`.
 - Past days with no completion of that day's lesson are missed. Missed topic lessons stay next (engine slide rule). Weekly lessons slide within the week, then drop. Race lessons stay on their dates.
 - Time trials count as races in the engine.
 - **Visible days**: every day through the next meet or time trial, scrolling. With none: the next 7 days. Past days at the top: the last 7 days (**Default (review)**).
@@ -117,6 +118,7 @@ New tables (RLS on, no client policies; only the `road` function reads/writes th
 - `road_profiles`: one row per user. Status (`active` | `declined`), source (`onboarding` | `migrated` | `switched`), start date, event group/event, level, health, transition, hard days, struggle area, struggles, weak topics, biggest meet, finish-setup flag.
 - `road_meets`: meets and time trials per user (kind, optional name, date, post-race answers).
 - `road_answers`: per-question answers from road lessons (lesson, block index, block type, answer, local date).
+- `road_done_days`: one row per day the athlete did that day's lesson (local date, lesson, kind), written by the `road` function the first time it shows the day as done.
 
 Plus: `feature_flags` row `zoe_road`; the road program; 100 mock lessons with MAC tags; one mock audio file in Storage.
 

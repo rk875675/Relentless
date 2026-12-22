@@ -3,7 +3,7 @@
 // operation label and the Postgres code, never row values, so nothing user-authored reaches logs.
 
 import type { createServiceClient } from "../_shared/supabase.ts";
-import type { EngineCompletion } from "../_shared/road/engine.ts";
+import type { EngineCompletion, EngineDayKind, EngineDoneDay } from "../_shared/road/engine.ts";
 import type { MeetKind, MeetResult, OldPack, RoadSource, Ymd } from "./types.ts";
 import { MAC_TAGS, type MacTag, type RoadLessonRow, type RoadMeetRow, type RoadProfileRow } from "./view.ts";
 
@@ -370,6 +370,36 @@ export async function loadRoadCompletions(
     if (rows.length < PAGE) break;
   }
   return out;
+}
+
+/** road_done_days rows in [start, today], as engine input. */
+export async function loadDoneDays(db: Db, userId: string, start: Ymd, today: Ymd): Promise<EngineDoneDay[]> {
+  const out: EngineDoneDay[] = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const { data, error } = await db
+      .from("road_done_days")
+      .select("local_date, lesson_number, kind")
+      .eq("user_id", userId)
+      .gte("local_date", start)
+      .lte("local_date", today)
+      .order("local_date", { ascending: true })
+      .range(page * PAGE, page * PAGE + PAGE - 1);
+    if (error) fail("road_done_days.select", error);
+    const rows = (data ?? []) as { local_date: string; lesson_number: number; kind: string }[];
+    for (const r of rows) out.push({ date: r.local_date, number: Number(r.lesson_number), kind: r.kind as EngineDayKind });
+    if (rows.length < PAGE) break;
+  }
+  return out;
+}
+
+/** Records done days; a date already recorded keeps its first row. */
+export async function insertDoneDays(db: Db, userId: string, days: readonly EngineDoneDay[]): Promise<void> {
+  if (days.length === 0) return;
+  const { error } = await db.from("road_done_days").upsert(
+    days.map((d) => ({ user_id: userId, local_date: d.date, lesson_number: d.number, kind: d.kind })),
+    { onConflict: "user_id,local_date", ignoreDuplicates: true },
+  );
+  if (error) fail("road_done_days.insert", error);
 }
 
 export async function userHasAnyCompletion(db: Db, userId: string): Promise<boolean> {

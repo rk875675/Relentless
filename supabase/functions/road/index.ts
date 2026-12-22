@@ -1,5 +1,6 @@
 // Zoe Road edge function (docs/PRD_zoe_road.md section 9). The road is rebuilt on every read from
-// setup answers, meets, and real completions; nothing is stored as a schedule.
+// setup answers, meets, and real completions; nothing is stored as a schedule. Days already done
+// are recorded (road_done_days) so a later change never re-plans them.
 // JWTs are checked here (config.toml sets verify_jwt = false, like the other functions).
 // Logs carry the request id, route and error class only: never answers, names, or dates of birth.
 
@@ -18,8 +19,10 @@ import {
   countMeets,
   deleteMeet,
   insertDeclinedIfMissing,
+  insertDoneDays,
   insertMeets,
   isAvailable,
+  loadDoneDays,
   loadFlag,
   loadMeet,
   loadMeets,
@@ -73,6 +76,7 @@ import {
   type RoadProfileRow,
   type RoadSnapshot,
   toMeet,
+  unrecordedDoneDays,
 } from "./view.ts";
 
 const MAX_MEETS = 50;
@@ -182,15 +186,29 @@ async function loadSnapshot(
   completions?: readonly EngineCompletion[],
 ): Promise<RoadSnapshot> {
   const today = effectiveToday(profile.started_local_date, ctx.today);
-  const [lessons, meets, done] = await Promise.all([
+  const [lessons, meets, done, doneDays] = await Promise.all([
     loadRoadLessons(ctx.db),
     loadMeets(ctx.db, ctx.userId),
     completions
       ? Promise.resolve(completions)
       : loadRoadCompletions(ctx.db, ctx.userId, await loadRoadLessons(ctx.db), profile.started_local_date, today),
+    loadDoneDays(ctx.db, ctx.userId, profile.started_local_date, today),
   ]);
   const { status: _status, ...row } = profile;
-  return { profile: row satisfies RoadProfileRow, meets, completions: done, lessons };
+  return { profile: row satisfies RoadProfileRow, meets, completions: done, lessons, doneDays };
+}
+
+/** Records the days this snapshot shows as done (road_done_days), so no later change can re-plan them. */
+async function recordDoneDays(ctx: Ctx, s: RoadSnapshot): Promise<RoadSnapshot> {
+  const fresh = unrecordedDoneDays(s, ctx.today);
+  if (fresh.length === 0) return s;
+  await insertDoneDays(ctx.db, ctx.userId, fresh);
+  return { ...s, doneDays: [...(s.doneDays ?? []), ...fresh] };
+}
+
+/** The snapshot before a change, its done days recorded first: the change only re-plans what is still ahead. */
+async function snapshotBeforeChange(ctx: Ctx, profile: ActiveProfile): Promise<RoadSnapshot> {
+  return await recordDoneDays(ctx, await loadSnapshot(ctx, profile));
 }
 
 async function activeRoadFor(ctx: Ctx, s: RoadSnapshot): Promise<ActiveRoad> {
@@ -235,7 +253,7 @@ async function inactiveState(ctx: Ctx, state: State): Promise<RoadResponse> {
 
 async function roadResponse(ctx: Ctx, state: State, snapshot?: RoadSnapshot): Promise<RoadResponse> {
   if (state.available && state.profile?.status === "active") {
-    const s = snapshot ?? await loadSnapshot(ctx, state.profile);
+    const s = await recordDoneDays(ctx, snapshot ?? await loadSnapshot(ctx, state.profile));
     return response(ctx, "active", { isTester: state.isTester, canSwitch: false, road: await activeRoadFor(ctx, s) });
   }
   return inactiveState(ctx, state);
@@ -350,7 +368,7 @@ async function handleFinishSetup(ctx: Ctx): Promise<Response> {
   const state = await loadState(ctx);
   const profile = requireActive(state);
 
-  const before = await loadSnapshot(ctx, profile);
+  const before = await snapshotBeforeChange(ctx, profile);
   if (body.big_meet_id !== null && !before.meets.some((m) => m.id === body.big_meet_id)) {
     throw validation("Unknown meet");
   }
@@ -395,7 +413,7 @@ async function handleMeetCreate(ctx: Ctx): Promise<Response> {
   if (body.date < addDays(ctx.today, -PAST_MEET_GRACE_DAYS)) throw validation("Date is too far in the past");
   if ((await countMeets(ctx.db, ctx.userId)) >= MAX_MEETS) throw validation("Too many meets");
 
-  const before = await loadSnapshot(ctx, profile);
+  const before = await snapshotBeforeChange(ctx, profile);
   const [row] = await insertMeets(ctx.db, ctx.userId, [body]);
   const after: RoadSnapshot = { ...before, meets: await loadMeets(ctx.db, ctx.userId) };
   const today = effectiveToday(profile.started_local_date, ctx.today);
@@ -414,7 +432,7 @@ async function handleMeetUpdate(ctx: Ctx, meetId: string | null): Promise<Respon
     throw validation("Date is too far in the past");
   }
 
-  const before = await loadSnapshot(ctx, profile);
+  const before = await snapshotBeforeChange(ctx, profile);
   const row = await updateMeet(ctx.db, ctx.userId, existing.id, body);
   if (!row) throw new HttpError(404, "NOT_FOUND", "Meet not found");
   const after: RoadSnapshot = { ...before, meets: await loadMeets(ctx.db, ctx.userId) };
@@ -427,7 +445,7 @@ async function handleMeetDelete(ctx: Ctx, meetId: string | null): Promise<Respon
   const profile = requireActive(state);
   const existing = await meetOr404(ctx, meetId);
 
-  const before = await loadSnapshot(ctx, profile);
+  const before = await snapshotBeforeChange(ctx, profile);
   if (!(await deleteMeet(ctx.db, ctx.userId, existing.id))) throw new HttpError(404, "NOT_FOUND", "Meet not found");
   // road_profiles.big_meet_id is set null by the foreign key; mirror it for the response.
   const updated: ActiveProfile = profile.big_meet_id === existing.id ? { ...profile, big_meet_id: null } : profile;
@@ -446,7 +464,7 @@ async function handleReflection(ctx: Ctx, meetId: string | null): Promise<Respon
   const existing = await meetOr404(ctx, meetId);
   if (existing.meet_date > ctx.today) throw validation("That meet has not happened yet");
 
-  const before = await loadSnapshot(ctx, profile);
+  const before = await snapshotBeforeChange(ctx, profile);
   const row = await saveReflection(ctx.db, ctx.userId, existing.id, body);
   if (!row) throw new HttpError(404, "NOT_FOUND", "Meet not found");
   const after: RoadSnapshot = { ...before, meets: before.meets.map((m) => (m.id === row.id ? row : m)) };

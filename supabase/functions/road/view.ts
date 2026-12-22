@@ -8,6 +8,7 @@ import {
   ENGINE_VERSION,
   type EngineCompletion,
   type EngineDay,
+  type EngineDoneDay,
   type EngineProfile,
   type EngineResult,
   eventForEngine,
@@ -88,6 +89,8 @@ export interface RoadSnapshot {
   meets: readonly RoadMeetRow[];
   completions: readonly EngineCompletion[];
   lessons: readonly RoadLessonRow[];
+  /** road_done_days: days already shown as done; they keep their lesson when later answers re-plan the road. */
+  doneDays?: readonly EngineDoneDay[];
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +206,21 @@ export function runRoad(s: RoadSnapshot, today: Ymd, through: Ymd): EngineResult
     bigMeetId: s.profile.big_meet_id,
     badRaceMeetIds: meets.filter((m) => m.result === "bad").map((m) => m.id),
     completions: [...s.completions],
+    doneDays: s.doneDays,
   });
+}
+
+/** Days through today that the road shows as done but road_done_days does not have yet, oldest first. */
+export function unrecordedDoneDays(s: RoadSnapshot, localToday: Ymd): EngineDoneDay[] {
+  const today = effectiveToday(s.profile.started_local_date, localToday);
+  const recorded = new Set((s.doneDays ?? []).map((d) => d.date));
+  const out: EngineDoneDay[] = [];
+  for (const d of runRoad(s, today, today).days) {
+    if ((d.status === "done" || d.status === "today_done") && d.number !== null && !recorded.has(d.date)) {
+      out.push({ date: d.date, number: d.number, kind: d.kind });
+    }
+  }
+  return out;
 }
 
 /** First meet with date >= today (by date, then creation order). */
